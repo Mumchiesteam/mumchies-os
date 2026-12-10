@@ -339,6 +339,13 @@ class ShopifyService:
             return None
         return next((address for address in saved if cls._normalized_address(address) == target), None)
 
+    @classmethod
+    def _graphql_shipping_address(cls, address: dict[str, Any]) -> dict[str, Any]:
+        fields = cls._shopify_address(address)
+        fields["firstName"] = fields.pop("first_name")
+        fields["lastName"] = fields.pop("last_name")
+        return fields
+
     async def update_order_shipping_address(self, order_id: str, corrected: dict[str, Any]) -> None:
         query = """mutation OrderAddressUpdate($input: OrderInput!) {
           orderUpdate(input: $input) { order { id } userErrors { field message } }
@@ -348,7 +355,7 @@ class ShopifyService:
             "variables": {
                 "input": {
                     "id": f"gid://shopify/Order/{order_id}",
-                    "shippingAddress": self._shopify_address(corrected),
+                    "shippingAddress": self._graphql_shipping_address(corrected),
                 }
             },
         }
