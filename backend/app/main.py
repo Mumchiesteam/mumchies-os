@@ -141,7 +141,15 @@ async def warm_management_report_snapshots() -> None:
         app.state.background_warmup_complete.set()
 
     app.state.background_warmup_complete = asyncio.Event()
-    asyncio.create_task(warm_sequentially())
+    async def warm_with_completion_signal() -> None:
+        try:
+            await warm_sequentially()
+        except Exception:
+            logging.getLogger(__name__).exception("Management report warmup failed.")
+        finally:
+            app.state.background_warmup_complete.set()
+
+    asyncio.create_task(warm_with_completion_signal())
 
 
 @app.on_event("startup")
