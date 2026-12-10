@@ -78,10 +78,24 @@ def shipment_poll_eligible(shipment: ShiprocketShipment) -> bool:
 def eligible_shipments(db: Session, *, batch_size: int) -> list[ShiprocketShipment]:
     rows = db.scalars(
         select(ShiprocketShipment)
+        .where(ShiprocketShipment.provider.is_not(None), ShiprocketShipment.awb.is_not(None))
         .order_by(ShiprocketShipment.last_synced_at.asc().nulls_first(), ShiprocketShipment.order_id.asc())
     ).all()
     active_ndr_awbs = set(db.scalars(select(NDRCase.awb).where(NDRCase.source_lifecycle == "active", NDRCase.current_status != "resolved", NDRCase.awb.is_not(None))).all())
-    eligible = [shipment for shipment in rows if shipment_poll_eligible(shipment)]
+    # A failed tracking request does not advance last_synced_at. Use the
+    # retained attempt audit to avoid repeatedly starving other shipments.
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    recent_failures = set(db.execute(
+        select(ShipmentPollAttempt.provider, ShipmentPollAttempt.awb_reference)
+        .where(ShipmentPollAttempt.result == "failure",
+               ShipmentPollAttempt.attempted_at >= cutoff,
+               ShipmentPollAttempt.error_summary.contains("did not return tracking data for this waybill"))
+    ).all())
+    eligible = [
+        shipment for shipment in rows
+        if shipment_poll_eligible(shipment)
+        and (str(shipment.provider or "").strip().casefold(), str(shipment.awb or "").strip()) not in recent_failures
+    ]
     # Stale active NDR is an operationally urgent read-only tracking target.
     # Preserve the normal oldest-sync ordering within both priority groups.
     eligible.sort(key=lambda shipment: 0 if shipment.awb in active_ndr_awbs else 1)
