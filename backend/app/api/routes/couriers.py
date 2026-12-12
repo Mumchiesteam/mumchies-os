@@ -968,10 +968,10 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
     except ShiprocketAPIError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     logging.getLogger(__name__).info(
-        "courier_lookup total_ms=%.2f order_context_ms=%.2f pickup_ms=%.2f shiprocket_ms=%.2f delhivery_ms=%.2f shiprocket_ok=%s delhivery_ok=%s",
+        "courier_lookup total_ms=%.2f order_context_ms=%.2f pickup_ms=%.2f shiprocket_ms=%.2f delhivery_ms=%.2f shadowfax_ms=%.2f provider_failures=%s",
         (time.perf_counter() - request_started) * 1000, context_ms, pickup_ms,
         provider_timings.get("shiprocket", 0), provider_timings.get("delhivery", 0),
-        not isinstance(shiprocket_result, Exception), not isinstance(delhivery_result, Exception),
+        provider_timings.get("shadowfax", 0), provider_failures,
     )
     return {
         "provider": "multi",
@@ -989,6 +989,7 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
             "order_context": round(context_ms, 2), "pickup": round(pickup_ms, 2),
             "shiprocket": round(provider_timings.get("shiprocket", 0), 2),
             "delhivery": round(provider_timings.get("delhivery", 0), 2),
+            "shadowfax": round(provider_timings.get("shadowfax", 0), 2),
             "total_backend": round((time.perf_counter() - request_started) * 1000, 2),
         },
         "couriers": [
