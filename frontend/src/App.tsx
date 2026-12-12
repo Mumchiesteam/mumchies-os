@@ -624,8 +624,7 @@ function App() {
       })
       if (generation !== drawerGenerationRef.current || selectedOrderId !== orderId) return
       setOperations(updated)
-      const session = courierSessionRef.current
-      if (session && isCurrentDrawerRequest(session, selectedOrderId, drawerGenerationRef.current)) setCourierSession({ ...newCourierSession(orderId, generation), requestId: session.requestId })
+      // Keep read-only prefetched quotes; context changes trigger a fresh lookup.
       // A call log can only move a not-yet-shipped order between local operational states. An
       // order that already has an existing shipment/fulfilment must never be downgraded back to
       // "Ready for Booking" (or any other local state) by a call outcome - see Part 2/3 of the
@@ -711,8 +710,7 @@ function App() {
       const successRendered = performance.now()
       console.info('save_verify_frontend_timing', { orderId, click_to_request_ms: requestStarted - clickStarted, request_ms: responseReceived - requestStarted, post_response_ms: successRendered - responseReceived, total_ms: successRendered - clickStarted })
       setBookingEligibility(null)
-      const session = courierSessionRef.current
-      if (session && isCurrentDrawerRequest(session, selectedOrderId, drawerGenerationRef.current)) setCourierSession({ ...newCourierSession(orderId, generation), requestId: session.requestId })
+      // Keep read-only prefetched quotes; context changes trigger a fresh lookup.
       if (result.verified) void refreshAddressBookingEligibility(orderId, generation)
       return result
     } catch (err) {
@@ -792,7 +790,6 @@ function App() {
       const current = courierSessionRef.current
       if (controller.signal.aborted || result.client_context_key !== quoteContext.key || !isCurrentCourierSession(current, { orderId, generation, contextKey: quoteContext.key, requestId })) return
       const active = current as CourierSession
-      setBookingEligibility(result.booking_readiness)
       const providerRank: Record<CourierQuote['provider'], number> = { shadowfax: 0, delhivery: 1, shiprocket: 2 }
       const sorted = [...(result.couriers ?? [])].sort((a, b) => providerRank[a.provider] - providerRank[b.provider])
       const lookupError = result.lookup_status === 'manual_only'
@@ -822,7 +819,7 @@ function App() {
     const orderId = selectedOrder?.internalId
     const generation = drawerGenerationRef.current
     const session = courierSessionRef.current
-    if (!selectedOrder || !orderId || !courier.courier_id || !session || !isCurrentCourierSession(session, { orderId, generation, contextKey: expectedQuoteContextKey, requestId: session.requestId }) || (session.phase !== 'ready' && session.phase !== 'refreshing') || !session.bookingReadiness?.eligible || courierSelectionInFlight.current !== null) return
+    if (!selectedOrder || !orderId || !courier.courier_id || !session || !isCurrentCourierSession(session, { orderId, generation, contextKey: expectedQuoteContextKey, requestId: session.requestId }) || (session.phase !== 'ready' && session.phase !== 'refreshing') || !bookingEligibility || bookingEligibility.shipment_exists || bookingEligibility.missing_requirements.some(requirement => !['package weight', 'package length', 'package breadth', 'package height'].includes(requirement.toLowerCase())) || courierSelectionInFlight.current !== null) return
     const priorSelectedKey = session.selectedKey
     courierSelectionInFlight.current = { orderId, generation, contextKey: expectedQuoteContextKey, requestId: session.requestId }
     setCourierSession({ ...session, error: '', selectedKey: null, selectingKey: courierSelectionKey(courier) })
@@ -845,7 +842,7 @@ function App() {
   }
 
   const bookShipment = async (packageNumbers: { weight_kg: number; length_cm: number | null; breadth_cm: number | null; height_cm: number | null }) => {
-    if (!selectedOrder || !courierSession?.selectedKey || !courierSession.bookingReadiness?.eligible || bookingRequestInFlight.current) return
+    if (!selectedOrder || !courierSession?.selectedKey || !bookingEligibility || bookingEligibility.shipment_exists || bookingEligibility.missing_requirements.some(requirement => !['package weight', 'package length', 'package breadth', 'package height'].includes(requirement.toLowerCase())) || bookingRequestInFlight.current) return
     const selectedQuote = courierSession.rates.find(option => courierSelectionKey(option) === courierSession.selectedKey)
     const persistedSelection = operations?.selected_courier
     if (!selectedQuote?.booking_supported || !persistedSelection || !courierSelectionMatches(persistedSelection, selectedQuote)) {
@@ -1474,8 +1471,9 @@ const OrderDrawer = memo(function OrderDrawer({
     orderId: order.internalId, generation: drawerGeneration, address: quoteAddress,
     paymentMode: order.payment, codAmount: order.codCollectableAmount, package: packageNumbers,
   }), [drawerGeneration, order.codCollectableAmount, order.internalId, order.payment, packageNumbers, quoteAddress])
-  const canCheckCouriers = !addressInitializing && drawerGeneration !== null && packageValid && /^\d{6}$/.test(addressDraft.pincode.trim()) && !bookingEligibility?.shipment_exists
-  const courierOptions = courierSession?.rates ?? []
+  const canCheckCouriers = !addressInitializing && drawerGeneration !== null && packageValid && /^\d{6}$/.test(addressDraft.pincode.trim()) && !bookingEligibility?.shipment_exists && !hasShipmentEvidence(order) && !order.customerCancellationRequested
+  const confirmationReady = bookingEligibility !== null && !bookingEligibility.shipment_exists && nonPackageMissing.length === 0
+  const courierOptions = confirmationReady && courierSession?.contextKey === currentQuoteContextKey ? courierSession.rates : []
   const selectedCourierKey = courierSession?.selectedKey ?? null
   const selectingCourierKey = courierSession?.selectingKey ?? null
   const selectedCourier = courierOptions.find(option => courierSelectionKey(option) === selectedCourierKey)
@@ -1484,7 +1482,7 @@ const OrderDrawer = memo(function OrderDrawer({
     orderId: order.internalId, generation: drawerGeneration, contextKey: currentQuoteContextKey, requestId: courierSession.requestId,
   }) ? courierSession : null
   const quoteGate = (activeQuoteSession?.phase === 'ready' || activeQuoteSession?.phase === 'refreshing') && activeQuoteSession.bookingReadiness
-    ? activeQuoteSession.bookingReadiness.eligible
+    ? confirmationReady && packageValid
       ? { enabled: true, reason: null }
       : { enabled: false, reason: activeQuoteSession.bookingReadiness.missing_requirements[0] || 'Booking requirements are not met' }
     : { enabled: false, reason: 'Courier options are updating for these shipment details.' }
@@ -1497,6 +1495,7 @@ const OrderDrawer = memo(function OrderDrawer({
     && selectedCourierPersisted
     && Boolean(selectedCourier?.booking_supported)
     && quoteGate.enabled
+    && confirmationReady
     && !quoteReadiness.shipment_exists
     && !bookingLoading
   const requirementLabels: Record<string, string> = {
