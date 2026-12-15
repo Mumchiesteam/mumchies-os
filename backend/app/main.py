@@ -195,3 +195,28 @@ def health_check() -> dict:
         "rss_mb": rss_mb(),
         "active_background_jobs": active_background_jobs(),
     }
+
+
+@app.on_event("startup")
+async def check_delivery_coverage():
+    async def check():
+        from app.services.courier_platform import ShadowfaxAdapter
+        from app.services.courier_platform.shadowfax_http import ShadowfaxHTTPTransport
+        log = logging.getLogger("uvicorn.error")
+        try:
+            adapter = ShadowfaxAdapter()
+            log.warning("coverage_verify configured=%s enabled=%s", adapter.configured, settings.shadowfax_direct_booking_enabled)
+            result = await adapter.serviceability({"delivery_pincode": "302019"})
+            log.warning("coverage_verify serviceable=%s quotes=%s", result.serviceable, len(result.quotes))
+            if not result.serviceable:
+                transport = ShadowfaxHTTPTransport(token=settings.shadowfax_effective_token, base_url=settings.shadowfax_base_url)
+                response = await transport._request("GET", transport.SERVICEABILITY_PATH,
+                    params={"service": "customer_delivery", "pincodes": "302019"})
+                body = response.json()
+                log.warning("coverage_verify default_page http=%s type=%s length=%s exact=%s fields=%s",
+                    response.status_code, type(body).__name__, len(body), "302019" in str(body),
+                    list(body)[:6] if isinstance(body, dict) else list(body[0])[:6] if body and isinstance(body[0],dict) else [])
+        except Exception as exc:
+            log.warning("coverage_verify error=%s http=%s", type(exc).__name__, getattr(exc, "http_status", None))
+    if datetime.now(timezone.utc) < datetime(2026, 12, 15, 6, 35, tzinfo=timezone.utc):
+        app.state.coverage_check = asyncio.create_task(check())
