@@ -195,33 +195,3 @@ def health_check() -> dict:
         "rss_mb": rss_mb(),
         "active_background_jobs": active_background_jobs(),
     }
-
-
-@app.on_event("startup")
-async def check_drawer_quote():
-    async def check():
-        log = logging.getLogger("uvicorn.error")
-        try:
-            from app.api.routes.couriers import CourierCheckPayload, shiprocket_serviceability
-            from app.services.reliability_state import current_address
-            from app.models.order_read_model import OrderReadModel
-            from app.repositories.shiprocket import get_shipment
-            with SessionLocal() as db:
-                key = db.scalar(select(OrderReadModel.order_id).where(OrderReadModel.order_number == "333223"))
-                addr = current_address(db, key)
-                shipment = get_shipment(db, key)
-                if not addr or not addr.verified or (shipment and shipment.awb):
-                    log.warning("quote_verify skipped changed state")
-                    return
-                data = {k: str(v or "") for k, v in addr.address.items()}
-                db.rollback()
-                quote = CourierCheckPayload(weight_kg=0.5, courier_payment_mode="COD", quote_address=data, drawer_generation=1)
-                result = await shiprocket_serviceability(key, quote, None, db)
-                log.warning("quote_verify pin_matches=%s shadowfax=%s mode=%s failures=%s ready=%s",
-                            str(result["delivery_postcode"]) == "302019",
-                            sum(q.get("provider") == "shadowfax" for q in result["couriers"]),
-                            result["payment_mode"], list(result["provider_failures"]), result["booking_readiness"]["eligible"])
-        except Exception as exc:
-            log.warning("quote_verify error=%s", type(exc).__name__)
-    if datetime.now(timezone.utc) < datetime(2026, 12, 15, 6, 35, tzinfo=timezone.utc):
-        app.state.quote_check = asyncio.create_task(check())
