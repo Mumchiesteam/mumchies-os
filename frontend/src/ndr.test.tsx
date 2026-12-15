@@ -49,10 +49,12 @@ describe('NDR operations module', () => {
   it('opens verified courier links or the internal NDR tracking view for live response shapes', () => {
     const caseFor=(provider:string,awb:string,tracking_url:string|null)=>({id:`case-${awb}`,provider,awb,tracking_url,provider_tracking_url:null,products:[]} as unknown as NDRCase)
     expect(ndrTrackingHref(caseFor('shadowfax','SF40928255890','https://tracking.shadowfax.in/SF40928255890'))).toBe('https://tracking.shadowfax.in/SF40928255890')
-    expect(ndrTrackingHref(caseFor('shadowfax','SF40928256593',null))).toBe('/?ndr_case=case-SF40928256593')
+    expect(ndrTrackingHref(caseFor('shadowfax','SF40928256593',null))).toBe('https://tracker.shadowfax.in/#/awb/SF40928256593/')
+    expect(ndrTrackingHref(caseFor('other','A1',null))).toBe('/?ndr_case=case-A1')
     expect(ndrTrackingHref(caseFor('shiprocket','SRCS1904596435','https://shiprocket.co/tracking/SRCS1904596435'))).toBe('https://shiprocket.co/tracking/SRCS1904596435')
-    expect(ndrTrackingHref(caseFor('delhivery','1234567890','https://www.delhivery.com/track/package/1234567890'))).toBe('https://www.delhivery.com/track/package/1234567890')
-    expect(ndrTrackingUrl(caseFor('shiprocket','SRCS1904596435','javascript:alert(1)'))).toBeNull()
+    expect(ndrTrackingHref(caseFor('delhivery','1234567890','https://www.delhivery.com/track/package/1234567890'))).toBe('https://www.delhivery.com/track-v2/package/1234567890')
+    expect(ndrTrackingUrl(caseFor('shiprocket','SRCS1904596435','javascript:alert(1)'))).toBe('https://mumchies-foods.shiprocket.co/tracking/SRCS1904596435')
+    expect(ndrTrackingUrl(caseFor('other','A1','javascript:alert(1)'))).toBeNull()
   })
   it('renders each supplied AWB as a new-tab tracking link', () => {
     const cases=[
@@ -61,7 +63,7 @@ describe('NDR operations module', () => {
       {id:'case-sr',awb:'SRCS1904596435',provider:'shiprocket',tracking_url:'https://shiprocket.co/tracking/SRCS1904596435',provider_tracking_url:null,products:[]},
     ] as unknown as NDRCase[]
     const html=renderToStaticMarkup(<NDRTable cases={cases} loading={false} open={async()=>{}} copyOrder={async()=>{}} />)
-    expect(html).toContain('href="/?ndr_case=case-sf-1"')
+    expect(html).toContain('href="https://tracker.shadowfax.in/#/awb/SF40928255890/"')
     expect(html).toContain('href="https://tracking.shadowfax.in/SF40928256593"')
     expect(html).toContain('href="https://shiprocket.co/tracking/SRCS1904596435"')
     expect(html.match(/target="_blank"/g)).toHaveLength(3)
