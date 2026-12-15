@@ -346,3 +346,17 @@ def test_partial_cod_confirmed_still_requires_verified_address():
     assert result.eligible is False
     assert result.operational_status == "Address Verification Pending"
     assert "address must be verified" in result.missing_requirements
+
+
+@pytest.mark.anyio
+async def test_drawer_quote_reuses_shopify_and_reads_current_local_state(monkeypatch, lookup_context):
+    reads = []
+    monkeypatch.setattr(couriers.ShopifyService, "get_cached_order", lambda self, key: order())
+    monkeypatch.setattr(couriers, "_load_context", lambda *args: pytest.fail("duplicate Shopify fetch"))
+    monkeypatch.setattr(couriers.OrderOperationsStore, "get", lambda key: {"address_verified": True})
+    monkeypatch.setattr(couriers, "get_shipment", lambda db, key: reads.append(key))
+    monkeypatch.setattr(couriers.ShiprocketService, "serviceability", lambda *_args: [])
+    monkeypatch.setattr(couriers.DelhiveryService, "configured", property(lambda _self: False))
+    payload = CourierCheckPayload(weight_kg=.5, courier_payment_mode="Prepaid", drawer_generation=1)
+    await couriers.shiprocket_serviceability("1", payload, SimpleNamespace(), lookup_context)
+    assert reads == ["1"]

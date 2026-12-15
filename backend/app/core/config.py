@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     shadowfax_password_secret: str | None = None
     shadowfax_base_url: str | None = None
     shadowfax_direct_booking_enabled: bool = False
-    shadowfax_unified_label_enabled: bool = False
+    shadowfax_unified_label_enabled: bool = True
     gdrive_folder_id: str | None = None
     gdrive_service_account_json: str | None = None
     ndr_ingest_token: str | None = None
@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     shipment_tracking_poll_interval_seconds: int = 7200
     shipment_tracking_poll_batch_size: int = 50
     shipment_tracking_poll_spacing_seconds: float = 1.0
-    shadowfax_tracking_poll_enabled: bool = False
+    shadowfax_tracking_poll_enabled: bool = True
     ndr_tracking_poller_enabled: bool = True
     ndr_tracking_poll_interval_seconds: int = 1800
     ndr_tracking_poll_batch_size: int = 40

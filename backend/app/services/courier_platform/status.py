@@ -9,9 +9,11 @@ def normalize_status(value: object) -> NormalizedShipmentStatus:
         return NormalizedShipmentStatus.UNKNOWN
     if "rto" in text or "return to origin" in text or "return delivered" in text:
         return NormalizedShipmentStatus.RTO
-    if "delivered" in text and "undelivered" not in text:
+    if any(marker in text for marker in ("undeliver", "not delivered", "delivery failed", "delivery attempt failed")):
+        return NormalizedShipmentStatus.NDR
+    if "delivered" in text:
         return NormalizedShipmentStatus.DELIVERED
-    if "out for delivery" in text:
+    if "out for delivery" in text or text == "ofd":
         return NormalizedShipmentStatus.OUT_FOR_DELIVERY
     if "ndr" in text or "undelivered" in text:
         return NormalizedShipmentStatus.NDR

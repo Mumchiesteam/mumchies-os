@@ -264,7 +264,7 @@ class ShadowfaxAdapter(CourierAdapter):
     async def download_label(self, shipment: dict[str, Any]) -> LabelResult:
         if not settings.shadowfax_unified_label_enabled:
             raise ProviderConfigurationError(
-                "Shadowfax Unified API label generation is disabled pending AWB compatibility validation.",
+                "Shadowfax label retrieval is disabled by configuration.",
                 provider=self.provider,
                 operation="label",
             )

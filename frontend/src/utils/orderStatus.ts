@@ -17,8 +17,10 @@ const isShipped = (order: Order) => {
   const isTrackingShipped = shippedKeywords.some(k => trackingSt.includes(k) || tagsStr.includes(k))
   return isFulfilled || isTrackingShipped || Boolean(order.externalTracking?.awb)
 }
-const isDelivered = (order: Order) => `${order.fulfillmentStatus || ''} ${order.shopifyStatus || ''} ${order.tags.join(' ')} ${order.externalTracking?.status || ''}`.toLowerCase().includes('delivered')
-const isNdr = (order: Order) => `${order.tags.join(' ')} ${order.shopifyStatus || ''}`.toLowerCase().includes('ndr')
+const shipmentStates = (order: Order) => [order.fulfillmentStatus, order.shopifyStatus, ...order.tags, order.externalTracking?.status, order.shipment?.latest_status]
+  .map(value => (value || '').toLowerCase().replace(/[_-]/g, ' '))
+const isDelivered = (order: Order) => shipmentStates(order).some(value => /\bdelivered\b/.test(value) && !/\b(not|rto|return|returned)\b/.test(value))
+const isNdr = (order: Order) => shipmentStates(order).some(value => /\b(ndr|undelivered|not delivered|delivery failed|delivery attempt failed)\b/.test(value))
 export const isBooked = (order: Order) => {
   const shipment = order.shipment
   if (!shipment) return false
@@ -32,9 +34,9 @@ export const listStatus = (order: Order): OperationalStatus => {
   if (order.operationalStatus) return order.operationalStatus as OperationalStatus
   if (isCancelled(order)) return 'Cancelled'
   if (isDelivered(order)) return 'Delivered'
+  if (isNdr(order)) return 'NDR'
   if (isShipped(order)) return 'Shipped'
   if (isBooked(order)) return 'Booked'
-  if (isNdr(order)) return 'NDR'
   return order.payment === 'Prepaid'
     ? order.addressVerified ? 'Ready for Booking' : 'Address Verification Pending'
     : order.latestCallResult === 'Callback Requested' ? 'Callback Required'

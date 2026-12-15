@@ -7,7 +7,8 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.errors import PyPdfError
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -61,14 +62,31 @@ def print_ready_pdf(source: bytes) -> bytes:
 
 def shadowfax_print_ready_pdf(source: bytes) -> bytes:
     """Use Shadowfax's first 4x6 page and omit its following declaration page."""
-    reader = PdfReader(BytesIO(source))
-    if not reader.pages:
-        raise LabelPrintError("Shadowfax returned an empty PDF label.")
-    writer = PdfWriter()
-    writer.add_page(reader.pages[0])
-    output = BytesIO()
-    writer.write(output)
-    return print_ready_pdf(output.getvalue())
+    try:
+        page = PdfReader(BytesIO(source)).pages[0]
+        if page.rotation:
+            page.transfer_rotation_to_content()
+        box = next((box for box in (page.cropbox, page.trimbox, page.artbox, page.mediabox)
+                    if _is_4x6(box)), page.cropbox)
+        page.cropbox = box
+        if box.width > box.height:
+            page.rotate(90)
+            page.transfer_rotation_to_content()
+        box = page.cropbox
+        width, height = _dimensions(box)
+        if min(width, height) <= 0:
+            raise LabelPrintError("Invalid Shadowfax label dimensions.")
+        scale = min(288 / width, 432 / height)
+        transform = (Transformation().translate(-float(box.left), -float(box.bottom))
+                     .scale(scale).translate((288 - width * scale) / 2, (432 - height * scale) / 2))
+        writer = PdfWriter()
+        target = writer.add_blank_page(width=288, height=432)
+        target.merge_transformed_page(page, transform)
+        output = BytesIO()
+        writer.write(output)
+        return output.getvalue()
+    except (PyPdfError, IndexError, ValueError, KeyError) as error:
+        raise LabelPrintError("Shadowfax returned an empty or invalid PDF label.") from error
 
 
 async def official_label(shipment: ShiprocketShipment) -> bytes:

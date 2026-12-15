@@ -137,7 +137,13 @@ def derive_operational_status(order: Any, operations: dict[str, Any] | None, shi
 
     if shopify_status == "cancelled" or fulfillment_status == "cancelled" or cancelled_at:
         return "Cancelled"
-    if "delivered" in tags or fulfillment_status == "delivered" or "delivered" in shipment_status:
+    from app.services.shipment_events import normalize_event_status
+    lifecycle = normalize_event_status(shipment_status)
+    if lifecycle == "ndr":
+        return "NDR"
+    if lifecycle.startswith("rto_"):
+        return "Shipped"
+    if lifecycle == "delivered" or fulfillment_status == "delivered" or normalize_event_status(tags) == "delivered":
         return "Delivered"
     is_fulfilled = (
         fulfillment_status in {"fulfilled", "shipped", "partial", "partially_fulfilled"}

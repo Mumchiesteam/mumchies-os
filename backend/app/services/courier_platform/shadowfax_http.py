@@ -240,7 +240,7 @@ class ShadowfaxHTTPTransport:
         )
 
     async def generate_label(self, awb_number: str) -> tuple[bytes, str]:
-        """Documented POST label API, intentionally unused until a separately approved label flow calls it."""
+        """Retrieve the official label for an existing AWB only."""
         awb = awb_number.strip()
         if not awb:
             raise ProviderError("Shadowfax label generation requires an AWB.", provider="shadowfax", operation="label")
@@ -257,12 +257,15 @@ class ShadowfaxHTTPTransport:
         content = response.content
         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
         if content.lstrip().startswith(b"%PDF-"):
+            content = content.lstrip()
             content_type = "application/pdf"
         elif content.startswith(b"\x89PNG\r\n\x1a\n"):
             content_type = "image/png"
         elif content.startswith(b"\xff\xd8\xff"):
             content_type = "image/jpeg"
-        return content, content_type or "application/pdf"
+        else:
+            raise ProviderError("Shadowfax returned no printable label for this AWB.", provider="shadowfax", operation="label")
+        return content, content_type
 
     async def track_shipment(self, shipment: dict[str, Any]) -> dict[str, Any]:
         awb = str(shipment.get("awb") or "").strip()
@@ -274,14 +277,24 @@ class ShadowfaxHTTPTransport:
             raise ProviderError("Shadowfax returned an invalid tracking response.", provider="shadowfax", operation="tracking")
         order = payload["order_details"]
         events = payload.get("tracking_details") if isinstance(payload.get("tracking_details"), list) else []
-        latest = events[-1] if events and isinstance(events[-1], dict) else {}
+        returned_awb = str(order.get("awb_number") or order.get("awb") or "").strip()
+        if returned_awb and returned_awb.casefold() != awb.casefold():
+            raise ProviderError("Shadowfax returned a different AWB.", provider="shadowfax", operation="tracking")
+
+        def scan_time(event):
+            try:
+                return datetime.fromisoformat(str(event.get("created")).replace("Z", "+00:00")).timestamp()
+            except (ValueError, OverflowError, OSError):
+                return float("-inf")
+
+        latest = max((item for item in reversed(events) if isinstance(item, dict)), key=scan_time, default={})
         timestamp = latest.get("created")
         parsed_timestamp = None
         if timestamp:
             try: parsed_timestamp = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
             except ValueError: parsed_timestamp = None
         return {
-            "status": str(order.get("status") or latest.get("status_id") or ""),
+            "status": str(order.get("status_display") or order.get("status") or latest.get("status") or latest.get("status_display") or latest.get("status_id") or ""),
             "client_order_id": str(order.get("client_order_id") or order.get("order_id") or order.get("reference_id") or "") or None,
             "provider_order_id": str(order.get("id") or order.get("order_uuid") or "") or None,
             "awb": str(order.get("awb_number") or order.get("awb") or awb),

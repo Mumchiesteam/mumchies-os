@@ -1,3 +1,4 @@
+import { trackingLink } from './utils/tracking'
 import type { ReactNode } from 'react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -12,7 +13,6 @@ import {
   type ShadowfaxShipmentRowDiagnostic,
   addAddressConfirmationComment,
   cancelOrder,
-  apiBase,
   bookShiprocketShipment,
   checkShiprocketCouriers,
   formatMoney,
@@ -1457,6 +1457,9 @@ const OrderDrawer = memo(function OrderDrawer({
   const hasVerifiedAddress = order.addressVerified
   const isPrepaid = order.payment === 'Prepaid'
   const shipment = order.shipment
+  const shipmentLink = trackingLink(shipment?.provider, shipment?.awb, shipment?.tracking_url,
+    shipment?.shopify_tracking_number === shipment?.awb ? shipment?.shopify_tracking_url : null)
+  const externalLink = trackingLink(order.externalTracking?.provider, order.externalTracking?.awb, order.externalTracking?.trackingUrl)
   const missing = bookingEligibility?.missing_requirements ?? []
   const packageWeight = Number(packageDraft.weight_kg)
   const packageDimensions = [packageDraft.length_cm, packageDraft.breadth_cm, packageDraft.height_cm].map(Number)
@@ -1474,7 +1477,7 @@ const OrderDrawer = memo(function OrderDrawer({
     orderId: order.internalId, generation: drawerGeneration, address: quoteAddress,
     paymentMode: order.payment, codAmount: order.codCollectableAmount, package: packageNumbers,
   }), [drawerGeneration, order.codCollectableAmount, order.internalId, order.payment, packageNumbers, quoteAddress])
-  const canCheckCouriers = !addressInitializing && drawerGeneration !== null && packageValid && /^\d{6}$/.test(addressDraft.pincode.trim()) && !bookingEligibility?.shipment_exists
+  const canCheckCouriers = !addressInitializing && drawerGeneration !== null && packageValid && /^\d{6}$/.test(addressDraft.pincode.trim()) && !shipment?.awb && !order.externalTracking?.awb && !bookingEligibility?.shipment_exists
   const courierOptions = courierSession?.rates ?? []
   const selectedCourierKey = courierSession?.selectedKey ?? null
   const selectingCourierKey = courierSession?.selectingKey ?? null
@@ -1546,7 +1549,7 @@ const OrderDrawer = memo(function OrderDrawer({
   }, [canCheckCouriers, courierSession?.contextKey, courierSession?.phase, currentQuoteContextKey, drawerGeneration, onCheckCouriers, order.internalId, packageNumbers, quoteAddress])
   useEffect(() => {
     if (order.addressVerified && verificationCompletedAtRef.current === null) verificationCompletedAtRef.current = performance.now()
-    if (quoteGate.enabled && !selectableTimingRef.current) console.info('courier_quotes_selectable', { orderId: order.internalId, quote_context_fingerprint: activeQuoteSession?.contextKey, verification_complete_to_selectable_ms: verificationCompletedAtRef.current === null ? null : performance.now() - verificationCompletedAtRef.current })
+    if (quoteGate.enabled && !selectableTimingRef.current) console.info('courier_quotes_selectable', { orderId: order.internalId, request_id: activeQuoteSession?.requestId, verification_complete_to_selectable_ms: verificationCompletedAtRef.current === null ? null : performance.now() - verificationCompletedAtRef.current })
     selectableTimingRef.current = quoteGate.enabled
   }, [activeQuoteSession?.contextKey, order.addressVerified, order.internalId, quoteGate.enabled])
   return (
@@ -1648,8 +1651,8 @@ const OrderDrawer = memo(function OrderDrawer({
                 <p className="font-semibold">Shipped via {order.externalTracking.provider || 'courier'}</p>
                 <p>AWB {order.externalTracking.awb}</p>
                 {order.externalTracking.status && <p>Status: {order.externalTracking.status}</p>}
-                {order.externalTracking.trackingUrl && (
-                  <a href={order.externalTracking.trackingUrl} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block rounded-md border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                {externalLink && (
+                  <a href={externalLink} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block rounded-md border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800">
                     Track Shipment
                   </a>
                 )}
@@ -1893,7 +1896,7 @@ const OrderDrawer = memo(function OrderDrawer({
                 </button>
               ) : <div className="flex flex-1 items-center justify-center rounded-lg bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-500">Provider label unavailable</div>}
               <button disabled={labelLoading} onClick={onOpenOriginalLabel} className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-60">Open Original Label</button>
-              <button onClick={() => window.open(shipment.tracking_url || `${apiBase}/api/v1/couriers/shiprocket/orders/${order.internalId}/tracking`, '_blank', 'noopener,noreferrer')} className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-700">Open Tracking</button>
+              <button disabled={!shipmentLink} onClick={() => shipmentLink && window.open(shipmentLink, '_blank', 'noopener,noreferrer')} className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-700 disabled:opacity-50">{shipmentLink ? 'Open Tracking' : 'Tracking unavailable'}</button>
               <button disabled={shipmentRefreshLoading || ['picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'rto'].includes(shipment.normalized_status || '')} onClick={onCancelShipment} className="rounded-lg border border-rose-200 px-3 py-2.5 text-sm font-semibold text-rose-700 disabled:opacity-40">Cancel Shipment</button>
             </>
           ) : (

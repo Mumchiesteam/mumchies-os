@@ -1,3 +1,4 @@
+import { trackingLink } from '../utils/tracking'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { actOnNDR, getNDRAnalytics, getNDRCase, getNDRCases, getNDROperators, getNDRSummary, type NDRAnalytics, type NDRCase, type NDRFilters, type NDRKpi, type NDROperator, type NDRSourceHealth, type NDRSummary } from '../services/ndr'
 import { kpiButtonClass, shopifyPresentation, toggleKpi } from '../utils/ndrView'
@@ -65,8 +66,7 @@ function LegacyFilters({filters,setFilters,operators}:{filters:NDRFilters;setFil
 export const headings=['Order Number','AWB','Payment Type','Product','Customer','Phone','Courier','Tracking Status','Current Status','Failure Reason','Recommended Action','Ageing','Last Update','Actions'] as const
 export const compactProducts=(products:NDRCase['products'])=>{if(!products.length)return '—';const name=products[0].product_name||'Product';const short=name.length>12?`${name.slice(0,12)}…`:name;return products.length>1?`${short} +${products.length-1}`:short}
 export const ndrTrackingUrl=(item:NDRCase)=>{
-  const value=item.tracking_url||item.provider_tracking_url||null
-  return value&&/^https?:\/\//i.test(value)?value:null
+  return trackingLink(item.provider || item.courier_name, item.awb, item.tracking_url, item.provider_tracking_url) || null
 }
 export const ndrTrackingHref=(item:NDRCase)=>ndrTrackingUrl(item)||`/?ndr_case=${encodeURIComponent(item.id)}`
 export const ndrSemanticCells=(item:NDRCase)=>[`#${item.order_number||'—'}`,item.awb||'—',item.payment_type||'Unknown',compactProducts(item.products),item.customer_name||'—',item.customer_phone||'—',item.courier_name||item.provider||'—',item.latest_tracking_status||item.provider_status||'—',item.current_status?.replaceAll('_',' ')||'—',item.failure_reason||'—',item.recommended_action||'—',`${Math.floor(item.ageing_hours/24)}d ${item.ageing_hours%24}h`,format(item.last_provider_update_at)] as const

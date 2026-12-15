@@ -51,7 +51,7 @@ def _safe_error_summary(error: Exception) -> str:
 
 
 def shadowfax_polling_enabled() -> bool:
-    return bool(settings.shadowfax_tracking_poll_enabled)
+    return bool(settings.shadowfax_tracking_poll_enabled and settings.shadowfax_effective_token and settings.shadowfax_base_url)
 
 
 def provider_polling_enabled(provider: str) -> bool:

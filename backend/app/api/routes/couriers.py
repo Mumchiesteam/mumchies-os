@@ -844,7 +844,16 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
     delhivery_result: object = None
     shadowfax_result: object = None
     try:
-        order, operations, shipment = await _load_context(order_id, db)
+        # Only the read-only drawer lookup can reuse the just-loaded Shopify
+        # snapshot. Never cache operations, shipment checks or booking writes.
+        cached = ShopifyService().get_cached_order(order_id) if payload.drawer_generation is not None else None
+        if cached is not None and str(cached.order_id) == order_id:
+            order = cached
+            operations = OrderOperationsStore.get(order_id)
+            local = get_shipment(db, order_id)
+            shipment = shipment_snapshot(local) if local else None
+        else:
+            order, operations, shipment = await _load_context(order_id, db)
         context_ms = (time.perf_counter() - context_started) * 1000
         # _load_context returns a detached dictionary snapshot. Release the
         # read transaction before waiting on provider networks.

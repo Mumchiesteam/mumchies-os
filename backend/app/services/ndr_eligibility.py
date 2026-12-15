@@ -28,4 +28,4 @@ def is_ndr_eligible(*values: Any) -> bool:
     if is_pre_pickup_state(*normalized):
         return False
     text = " ".join(normalized)
-    return any(marker in text for marker in DELIVERY_EXCEPTIONS)
+    return any(re.search(r"\b" + re.escape(marker) + r"\b", text) for marker in DELIVERY_EXCEPTIONS)

@@ -49,7 +49,7 @@ def normalize_event_status(value: object) -> str:
         return "rto_initiated"
     if "reattempt" in text or "re attempt" in text:
         return "reattempt"
-    if "ndr" in text or "undeliver" in text or "delivery failed" in text:
+    if any(marker in text for marker in ("ndr", "undeliver", "not delivered", "delivery failed", "delivery attempt failed")):
         return "ndr"
     if any(marker in text for marker in ("delivery attempted", "attempted delivery", "consignee unavailable")):
         return "delivery_attempted"
