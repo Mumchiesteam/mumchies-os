@@ -360,3 +360,31 @@ async def test_drawer_quote_reuses_shopify_and_reads_current_local_state(monkeyp
     payload = CourierCheckPayload(weight_kg=.5, courier_payment_mode="Prepaid", drawer_generation=1)
     await couriers.shiprocket_serviceability("1", payload, SimpleNamespace(), lookup_context)
     assert reads == ["1"]
+
+
+@pytest.mark.anyio
+async def test_shadowfax_only_cod_quote_survives_other_courier_timeouts(monkeypatch, lookup_context):
+    async def timeout(*args):
+        raise asyncio.TimeoutError
+    async def coverage(self, request):
+        assert request["delivery_pincode"] == "302019"
+        return SimpleNamespace(serviceable=True, quotes=[SimpleNamespace(
+            service_id="Regular", courier_name="Shadowfax Direct",
+            estimated_delivery_days=None, expected_delivery_date=None)])
+    async def pickup(*args):
+        return "560076", "302019", True
+    monkeypatch.setattr(couriers, "_serviceability_query", pickup)
+    monkeypatch.setattr(couriers.ShiprocketService, "serviceability", timeout)
+    monkeypatch.setattr(couriers.DelhiveryService, "configured", property(lambda self: True))
+    monkeypatch.setattr(couriers.DelhiveryService, "serviceability", timeout)
+    monkeypatch.setattr(couriers.settings, "shadowfax_direct_booking_enabled", True)
+    monkeypatch.setattr(couriers.ShadowfaxAdapter, "configured", property(lambda self: True))
+    monkeypatch.setattr(couriers.ShadowfaxAdapter, "serviceability", coverage)
+    payload = CourierCheckPayload(weight_kg=.5, courier_payment_mode="COD", quote_address=verified_address("302019"))
+    result = await couriers.shiprocket_serviceability("1", payload, SimpleNamespace(), lookup_context)
+    assert result["lookup_status"] == "partial"
+    assert [q["provider"] for q in result["couriers"]] == ["shadowfax"]
+    monkeypatch.setattr(couriers.ShadowfaxAdapter, "serviceability", timeout)
+    result = await couriers.shiprocket_serviceability("1", payload, SimpleNamespace(), lookup_context)
+    assert not result["couriers"]
+    assert any("Shadowfax coverage check failed" in warning for warning in result["provider_warnings"])

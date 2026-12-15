@@ -922,7 +922,14 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
                 return None
             started = time.perf_counter()
             try:
-                return await asyncio.wait_for(shadowfax.serviceability({"delivery_pincode": delivery_postcode}), timeout=15.0)
+                # Retry a transient read only. Never replay a booking or force
+                # coverage when the provider returns a negative response.
+                try:
+                    return await asyncio.wait_for(shadowfax.serviceability({"delivery_pincode": delivery_postcode}), timeout=8.0)
+                except (asyncio.TimeoutError, ProviderError) as exc:
+                    if isinstance(exc, ProviderError) and exc.http_status not in {500, 502, 503, 504} and "timed out" not in str(exc).lower() and "could not be reached" not in str(exc).lower():
+                        raise
+                    return await asyncio.wait_for(shadowfax.serviceability({"delivery_pincode": delivery_postcode}), timeout=6.0)
             finally:
                 provider_timings["shadowfax"] = (time.perf_counter() - started) * 1000
 
@@ -955,12 +962,18 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
                 "mode": "Direct", "provider": "shadowfax", "booking_supported": True,
                 "rate_note": f"Shadowfax 360 estimate incl. 18% GST • {shadowfax_rate.zone} • actual courier billing may vary" if shadowfax_rate else "Shadowfax Direct serviceability confirmed; rate unavailable",
             })
+        if isinstance(shadowfax_result, Exception):
+            provider_warnings.append("Shadowfax coverage check failed. Retry courier lookup before ruling it out.")
+        elif shadowfax_result is not None and not shadowfax_result.serviceable:
+            provider_warnings.append(f"Shadowfax API did not confirm customer delivery for {delivery_postcode}. Check the portal before booking elsewhere.")
+        elif settings.shadowfax_direct_booking_enabled and not shadowfax.configured:
+            provider_warnings.append("Shadowfax Direct is missing its API configuration.")
         rate_provider_quotes = len(normalized_quotes)
         if "shiprocket" in provider_failures:
             provider_warnings.append("Shiprocket lookup failed. Available courier results are shown." if rate_provider_quotes else "Shiprocket lookup failed. Retry lookup.")
         if "delhivery" in provider_failures and provider_failures["delhivery"] != "not_configured":
             provider_warnings.append("Delhivery lookup failed. Available courier results are shown." if rate_provider_quotes else "Delhivery lookup failed. Retry lookup.")
-        if all(provider in provider_failures for provider in ("shiprocket", "delhivery")):
+        if not normalized_quotes and all(provider in provider_failures for provider in ("shiprocket", "delhivery")):
             provider_warnings.append("Courier lookup failed: both rate providers are unavailable. Manual shipment recording remains available.")
         quote_context = {
             "order_id": order.order_id, "drawer_generation": payload.drawer_generation,
@@ -993,11 +1006,12 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
         "quote_context_fingerprint": quote_context_fingerprint,
         "provider_warnings": provider_warnings,
         "provider_failures": provider_failures,
-        "lookup_status": "manual_only" if all(provider in provider_failures for provider in ("shiprocket", "delhivery")) else "partial" if provider_failures else "complete",
+        "lookup_status": "manual_only" if not normalized_quotes and all(provider in provider_failures for provider in ("shiprocket", "delhivery")) else "partial" if provider_failures else "complete",
         "timings_ms": {
             "order_context": round(context_ms, 2), "pickup": round(pickup_ms, 2),
             "shiprocket": round(provider_timings.get("shiprocket", 0), 2),
             "delhivery": round(provider_timings.get("delhivery", 0), 2),
+            "shadowfax": round(provider_timings.get("shadowfax", 0), 2),
             "total_backend": round((time.perf_counter() - request_started) * 1000, 2),
         },
         "couriers": [

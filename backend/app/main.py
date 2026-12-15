@@ -198,25 +198,30 @@ def health_check() -> dict:
 
 
 @app.on_event("startup")
-async def check_delivery_coverage():
+async def check_drawer_quote():
     async def check():
-        from app.services.courier_platform import ShadowfaxAdapter
-        from app.services.courier_platform.shadowfax_http import ShadowfaxHTTPTransport
         log = logging.getLogger("uvicorn.error")
         try:
-            adapter = ShadowfaxAdapter()
-            log.warning("coverage_verify configured=%s enabled=%s", adapter.configured, settings.shadowfax_direct_booking_enabled)
-            result = await adapter.serviceability({"delivery_pincode": "302019"})
-            log.warning("coverage_verify serviceable=%s quotes=%s", result.serviceable, len(result.quotes))
-            if not result.serviceable:
-                transport = ShadowfaxHTTPTransport(token=settings.shadowfax_effective_token, base_url=settings.shadowfax_base_url)
-                response = await transport._request("GET", transport.SERVICEABILITY_PATH,
-                    params={"service": "customer_delivery", "pincodes": "302019"})
-                body = response.json()
-                log.warning("coverage_verify default_page http=%s type=%s length=%s exact=%s fields=%s",
-                    response.status_code, type(body).__name__, len(body), "302019" in str(body),
-                    list(body)[:6] if isinstance(body, dict) else list(body[0])[:6] if body and isinstance(body[0],dict) else [])
+            from app.api.routes.couriers import CourierCheckPayload, shiprocket_serviceability
+            from app.services.reliability_state import current_address
+            from app.models.order_read_model import OrderReadModel
+            from app.repositories.shiprocket import get_shipment
+            with SessionLocal() as db:
+                key = db.scalar(select(OrderReadModel.order_id).where(OrderReadModel.order_number == "333223"))
+                addr = current_address(db, key)
+                shipment = get_shipment(db, key)
+                if not addr or not addr.verified or (shipment and shipment.awb):
+                    log.warning("quote_verify skipped changed state")
+                    return
+                data = {k: str(v or "") for k, v in addr.address.items()}
+                db.rollback()
+                quote = CourierCheckPayload(weight_kg=0.5, courier_payment_mode="COD", quote_address=data, drawer_generation=1)
+                result = await shiprocket_serviceability(key, quote, None, db)
+                log.warning("quote_verify pin_matches=%s shadowfax=%s mode=%s failures=%s ready=%s",
+                            str(result["delivery_postcode"]) == "302019",
+                            sum(q.get("provider") == "shadowfax" for q in result["couriers"]),
+                            result["payment_mode"], list(result["provider_failures"]), result["booking_readiness"]["eligible"])
         except Exception as exc:
-            log.warning("coverage_verify error=%s http=%s", type(exc).__name__, getattr(exc, "http_status", None))
+            log.warning("quote_verify error=%s", type(exc).__name__)
     if datetime.now(timezone.utc) < datetime(2026, 12, 15, 6, 35, tzinfo=timezone.utc):
-        app.state.coverage_check = asyncio.create_task(check())
+        app.state.quote_check = asyncio.create_task(check())
