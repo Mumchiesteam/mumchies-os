@@ -253,3 +253,26 @@ def test_visible_shopify_order_number_never_uses_provider_order_id(sessions, mon
         attempt = db.scalar(select(ShipmentPollAttempt).where(ShipmentPollAttempt.order_id == shipment.order_id))
         assert attempt.order_number == "324999"
         assert attempt.order_number != shipment.provider_order_id
+
+
+def test_old_empty_waybills_release_slots_without_marking_terminal(sessions):
+    from app.models.shipment_poll import ShipmentPollAttempt, ShipmentPollRun
+    from app.models.shiprocket import ShiprocketShipment
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    add_shipment(sessions, "old", provider="delhivery", awb="OLD", latest_status="RTO")
+    add_shipment(sessions, "new", provider="delhivery", awb="NEW")
+    with sessions() as db:
+        row = db.query(ShiprocketShipment).filter_by(order_id="old").one()
+        row.booked_at = now - timedelta(days=90)
+        db.add(ShipmentPollRun(run_id="empty", started_at=now, status="completed"))
+        for idx in range(3):
+            db.add(ShipmentPollAttempt(id=str(idx), run_id="empty", order_id="old",
+                provider="delhivery", awb_reference="OLD", attempted_at=now - timedelta(hours=idx*2),
+                result="failure", error_summary="DelhiveryError: Delhivery did not return tracking data for this waybill."))
+        db.commit()
+        assert [s.awb for s in eligible_shipments(db, batch_size=10)] == ["NEW"]
+        assert row.latest_status == "RTO" and row.terminal_status is None
+        db.query(ShipmentPollAttempt).update({"attempted_at": now-timedelta(hours=25)})
+        db.commit()
+        assert len(eligible_shipments(db, batch_size=10)) == 2

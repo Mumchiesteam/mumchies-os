@@ -524,8 +524,22 @@ async def list_orders(
 @router.get("/{order_id}/operations")
 async def get_order_operations(order_id: str, db: Session = Depends(get_db)) -> dict[str, object]:
     request_started = time.perf_counter()
-    store_started = time.perf_counter()
-    operations = OrderOperationsStore.get(order_id)
+    async def current_order():
+        started = time.perf_counter()
+        try:
+            order = await ShopifyService().get_order(order_id)
+        except (ShopifyConfigurationError, httpx.HTTPError):
+            order = None
+        return order, (time.perf_counter() - started) * 1000
+
+    async def local_operations():
+        started = time.perf_counter()
+        record = await asyncio.to_thread(OrderOperationsStore.get, order_id)
+        return record, (time.perf_counter() - started) * 1000
+
+    # Only the locked file read leaves the event loop. Read durable address
+    # and shipment facts after the network wait, on the session-owning thread.
+    (order, shopify_ms), (operations, store_ms) = await asyncio.gather(current_order(), local_operations())
     durable_address = current_address(db, order_id)
     if durable_address is not None:
         # The durable row is the authority while an asynchronous Shopify update is
@@ -546,13 +560,6 @@ async def get_order_operations(order_id: str, db: Session = Depends(get_db)) -> 
                 "in_progress": durable_address.sync_lease_revision is not None,
             },
         }
-    store_ms = (time.perf_counter() - store_started) * 1000
-    shopify_started = time.perf_counter()
-    try:
-        order = await ShopifyService().get_order(order_id)
-    except (ShopifyConfigurationError, httpx.HTTPError):
-        order = None
-    shopify_ms = (time.perf_counter() - shopify_started) * 1000
     shipment_started = time.perf_counter()
     if order is not None:
         shipment = await _canonical_shipment_readback(order, operations, db)

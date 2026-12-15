@@ -81,7 +81,27 @@ def eligible_shipments(db: Session, *, batch_size: int) -> list[ShiprocketShipme
         .order_by(ShiprocketShipment.last_synced_at.asc().nulls_first(), ShiprocketShipment.order_id.asc())
     ).all()
     active_ndr_awbs = set(db.scalars(select(NDRCase.awb).where(NDRCase.source_lifecycle == "active", NDRCase.current_status != "resolved", NDRCase.awb.is_not(None))).all())
-    eligible = [shipment for shipment in rows if shipment_poll_eligible(shipment)]
+    # Old waybills with repeated empty responses otherwise consume the same
+    # oldest-first slots every run. Keep a daily retry and exempt active NDRs.
+    now = datetime.now(timezone.utc)
+    empty_responses = set(db.execute(
+        select(ShipmentPollAttempt.order_id, ShipmentPollAttempt.awb_reference).where(
+            ShipmentPollAttempt.provider == "delhivery",
+            ShipmentPollAttempt.result == "failure",
+            ShipmentPollAttempt.error_summary.contains("Delhivery did not return tracking data"),
+            ShipmentPollAttempt.attempted_at >= now - timedelta(days=7),
+        ).group_by(ShipmentPollAttempt.order_id, ShipmentPollAttempt.awb_reference)
+        .having(func.count() >= 3, func.max(ShipmentPollAttempt.attempted_at) > now - timedelta(hours=24))
+    ).all())
+    eligible = []
+    for shipment in rows:
+        if not shipment_poll_eligible(shipment):
+            continue
+        if (shipment.provider == "delhivery" and shipment.awb not in active_ndr_awbs
+                and (shipment.order_id, shipment.awb) in empty_responses and shipment.booked_at
+                and shipment.booked_at.replace(tzinfo=timezone.utc) < now - timedelta(days=45)):
+            continue
+        eligible.append(shipment)
     # Stale active NDR is an operationally urgent read-only tracking target.
     # Preserve the normal oldest-sync ordering within both priority groups.
     eligible.sort(key=lambda shipment: 0 if shipment.awb in active_ndr_awbs else 1)

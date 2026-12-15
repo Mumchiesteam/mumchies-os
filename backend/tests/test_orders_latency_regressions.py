@@ -141,3 +141,27 @@ def test_confirmation_can_reuse_display_cache_but_booking_keeps_fresh_shopify_gu
     assert "get_cached_order(order_id) or await _load_order(order_id)" in preview
     assert "order = await _load_order(order_id)" in booking
     assert "get_cached_order" not in booking
+
+
+@pytest.mark.anyio
+async def test_drawer_overlaps_file_read_with_shopify_before_database(monkeypatch):
+    import threading
+    from app.api.routes import orders
+    started = threading.Event()
+    ready = threading.Event()
+    def read(order_id):
+        started.set()
+        assert ready.wait(2)
+        return {}
+    async def fetch(self, order_id):
+        assert await asyncio.to_thread(started.wait, 2)
+        ready.set()
+        return _order()
+    def address(db, order_id):
+        assert ready.is_set()
+        raise LookupError("database stage reached")
+    monkeypatch.setattr(orders.OrderOperationsStore, "get", read)
+    monkeypatch.setattr(orders.ShopifyService, "get_order", fetch)
+    monkeypatch.setattr(orders, "current_address", address)
+    with pytest.raises(LookupError, match="database stage reached"):
+        await orders.get_order_operations("123", None)
