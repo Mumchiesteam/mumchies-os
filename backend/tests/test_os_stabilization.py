@@ -80,3 +80,11 @@ async def test_label_document_download_is_anonymous_and_bounded(monkeypatch):
         for url in ("https://example.invalid/foo", "http://storage.googleapis.com/file", "https://user@storage.googleapis.com/x"):
             with pytest.raises(ProviderError):
                 await transport._fetch_document(url)
+
+
+def test_delhivery_return_scan_is_not_forward_delivery_or_completion():
+    from app.services.shipment_events import effective_event_status
+    scan = SimpleNamespace(provider="delhivery", provider_status_code="RT", normalized_status="in_transit")
+    assert classify_status(effective_event_status(scan)) == "rto_in_progress"
+    scan.provider_status_code = "UD"
+    assert classify_status(effective_event_status(scan)) == "in_transit_reattempt"

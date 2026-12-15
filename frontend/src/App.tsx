@@ -1843,7 +1843,7 @@ const OrderDrawer = memo(function OrderDrawer({
                 {shipment.shopify_fulfillment_id && <p>Shopify fulfillment: {shipment.shopify_fulfillment_id}</p>}
                 {shipment.shopify_fulfillment_status && <p>Shopify status: {shipment.shopify_fulfillment_status}</p>}
                 <p>Tracking number: {shipment.shopify_tracking_number || shipment.awb}</p>
-                {shipment.shopify_tracking_url && <a className="font-medium text-blue-600 hover:underline" href={shipment.shopify_tracking_url} target="_blank" rel="noreferrer">Open Shopify tracking</a>}
+                {shipment.shopify_tracking_url && <a className="font-medium text-blue-600 hover:underline" href={trackingLink(shipment.provider, shipment.shopify_tracking_number || shipment.awb, shipment.shopify_tracking_url)} target="_blank" rel="noreferrer">Open Shopify tracking</a>}
                 {shipment.shopify_fulfillment_synced_at && <p>Synced at: {formatDateTime(shipment.shopify_fulfillment_synced_at)}</p>}
                 {shipment.shopify_customer_notified != null && <p>Customer notified: {shipment.shopify_customer_notified ? 'Yes' : 'No'}</p>}
                 {shipment.shopify_fulfillment_sync_error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">{shipment.shopify_fulfillment_sync_error}</p>}

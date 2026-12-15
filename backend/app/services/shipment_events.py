@@ -175,6 +175,8 @@ def extract_tracking_events(result: TrackingResult) -> list[dict[str, Any]]:
 
 def effective_event_status(event: ShipmentEvent) -> str:
     """Recover Shiprocket's descriptive label when the scan itself was opaque."""
+    if event.provider == "delhivery" and event.provider_status_code == "RT" and event.normalized_status in {"in_transit", "unknown"}:
+        return "rto_in_transit"
     if event.provider == "shiprocket" and event.normalized_status == "unknown":
         return normalize_event_status(event.provider_status_code)
     return event.normalized_status
@@ -204,6 +206,8 @@ def append_tracking_events(
         normalized = normalize_event_status(item.get("status") or item.get("code"))
         # Preserve the original event identity across the normalization change.
         key = _deduplication_key(provider=provider, order_id=order_id, awb=awb, event=item, normalized=normalized, occurred_at=occurred_at)
+        if provider == "delhivery" and item.get("code") == "RT" and normalized in {"in_transit", "unknown"}:
+            normalized = "rto_in_transit"
         if normalized == "unknown" and provider == "shiprocket":
             normalized = normalize_event_status(item.get("code"))
         if db.scalar(select(ShipmentEvent.id).where(ShipmentEvent.deduplication_key == key)):

@@ -23,7 +23,7 @@ LOGGER = logging.getLogger(__name__)
 # Deliberately NOT populated for providers we aren't sure of the public tracking URL for; those
 # just show the tracking number without a link rather than risk an invented/incorrect URL.
 _KNOWN_TRACKING_URL_TEMPLATES = {
-    "delhivery": "https://www.delhivery.com/track/package/{awb}",
+    "delhivery": "https://www.delhivery.com/track-v2/package/{awb}",
 }
 
 

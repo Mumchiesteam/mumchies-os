@@ -104,6 +104,8 @@ class ShopifyFulfillmentSynchronizer:
             else str(shipment.courier_name or shipment.selected_courier_name or shipment.provider or "Courier")
         )
         tracking_url = shipment.tracking_url
+        if tracking_url and tracking_url.startswith("https://www.delhivery.com/track/package/"):
+            tracking_url = tracking_url.replace("/track/package/", "/track-v2/package/", 1)
         upsert_shipment(db, order_id,
             shopify_fulfillment_sync_status="pending",
             shopify_fulfillment_sync_error=None,
