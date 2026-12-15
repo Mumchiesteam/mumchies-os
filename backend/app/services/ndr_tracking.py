@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.models.ndr import NDRCase, NDREvent
 from app.models.shipment_event import ShipmentEvent
 from app.services.courier_platform import courier_registry
-from app.services.shipment_events import append_tracking_events, extract_tracking_events, normalize_event_status
+from app.services.shipment_events import effective_event_status, append_tracking_events, extract_tracking_events, normalize_event_status
 
 LOGGER = logging.getLogger(__name__)
 SUPPORTED_PROVIDERS = {"delhivery", "shiprocket", "shadowfax"}
@@ -82,9 +82,9 @@ def _exact_events(db: Session, case: NDRCase) -> list[ShipmentEvent]:
 def reconcile_persisted_events(db: Session, case: NDRCase) -> str:
     """Classify exact provider/AWB evidence; only completed outcomes resolve."""
     events = _exact_events(db, case)
-    terminal = next((event for event in events if classify_status(event.normalized_status) in TERMINAL_CLASSIFICATIONS), None)
+    terminal = next((event for event in events if classify_status(effective_event_status(event)) in TERMINAL_CLASSIFICATIONS), None)
     evidence = terminal or (events[0] if events else None)
-    classification = classify_status(evidence.normalized_status) if evidence else "unknown"
+    classification = classify_status(effective_event_status(evidence)) if evidence else "unknown"
     occurred_at = (evidence.provider_event_at or evidence.recorded_at) if evidence else datetime.now(timezone.utc)
     # A conclusive terminal observation is sticky and cannot be downgraded by stale scans.
     if case.tracking_classification in TERMINAL_CLASSIFICATIONS and classification not in TERMINAL_CLASSIFICATIONS:
@@ -133,6 +133,8 @@ async def poll_case(db: Session, case: NDRCase, *, now: datetime | None = None) 
         result = await adapter.track_shipment({"provider": provider_name(case.provider), "awb": str(case.awb).strip(), "order_id": case.order_id, "order_number": case.order_number})
         if provider_name(result.provider) != provider_name(case.provider):
             raise ValueError("Tracking adapter returned a mismatched provider identity.")
+        if result.tracking_url and result.tracking_url.startswith("https://"):
+            case.provider_tracking_url = result.tracking_url
         # append_tracking_events commits before reconciliation by design.
         append_tracking_events(db, order_id=case.order_id or f"ndr:{case.id}", order_number=case.order_number, shipment={"provider": provider_name(case.provider), "awb": str(case.awb).strip()}, result=result, source="ndr_poll")
         case = db.get(NDRCase, case.id)

@@ -61,3 +61,22 @@ async def test_shadowfax_reverse_scans_and_wrong_awb_and_html():
             await transport.track_shipment({"awb": "SF2"})
         with pytest.raises(ProviderError):
             await transport.download_label({"awb": "SF1"})
+
+
+@pytest.mark.anyio
+async def test_label_document_download_is_anonymous_and_bounded(monkeypatch):
+    factory = httpx.AsyncClient
+    def document(request):
+        assert request.method == "GET" and "authorization" not in request.headers
+        assert request.url.params["sig"] == "abc"
+        return httpx.Response(200, content=b"%PDF-1.7")
+    def provider(request):
+        return httpx.Response(200, json={"message": "Success", "data": {
+            "label_url": "https://storage.googleapis.com/labels/test.pdf?sig=abc"}})
+    async with factory(transport=httpx.MockTransport(provider)) as client:
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: factory(transport=httpx.MockTransport(document), **kwargs))
+        transport = ShadowfaxHTTPTransport(token="test", base_url="https://example.invalid/api", client=client)
+        assert await transport.generate_label("SF1") == (b"%PDF-1.7", "application/pdf")
+        for url in ("https://example.invalid/foo", "http://storage.googleapis.com/file", "https://user@storage.googleapis.com/x"):
+            with pytest.raises(ProviderError):
+                await transport._fetch_document(url)

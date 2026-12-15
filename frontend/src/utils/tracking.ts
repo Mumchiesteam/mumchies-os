@@ -12,7 +12,7 @@ export function trackingLink(provider?: string | null, number?: string | null, .
   const id = encodeURIComponent(awb)
   switch (provider?.trim().toLowerCase()) {
     case 'shadowfax':
-    case 'shadowfax direct': return 'https://track.shadowfax.in/track?order=new&trackingId=' + id
+    case 'shadowfax direct': return 'https://tracker.shadowfax.in/#/awb/' + id + '/'
     case 'delhivery':
     case 'delhivery direct': return 'https://www.delhivery.com/track/package/' + id
     case 'shiprocket': return 'https://mumchies-foods.shiprocket.co/tracking/' + id

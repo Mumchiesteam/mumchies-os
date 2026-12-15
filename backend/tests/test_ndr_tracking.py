@@ -79,3 +79,21 @@ def test_exact_provider_awb_and_stale_event_protection(db):
     db.commit()
     append_tracking_events(db, order_id=case.order_id, shipment={"provider": "delhivery", "awb": case.awb}, result=tracking("delhivery", "In Transit", "2026-08-24T12:00:00Z"), source="test")
     assert reconcile_persisted_events(db, case) == "delivered" and case.resolution_outcome == "delivered"
+
+
+def test_shiprocket_opaque_scan_fallback_preserves_event_identity(db):
+    from app.services.shipment_events import shipment_event_history
+    case = make_case(db, provider="shiprocket")
+    result = TrackingResult(provider="shiprocket", status=NormalizedShipmentStatus.IN_TRANSIT,
+        raw_response={"tracking_data": {"shipment_track_activities": [
+            {"status": "X-004", "sr-status-label": "RTO IN TRANSIT", "date": "2026-12-01T12:00:00Z"}]}})
+    def store():
+        return append_tracking_events(db, order_id="one", shipment={"awb": case.awb}, result=result, source="ndr_poll")
+    event, = store()
+    assert event.normalized_status == "rto_in_transit"
+    event.normalized_status = "unknown"
+    db.commit()
+    assert not store()
+    assert shipment_event_history(db, "one")[0]["normalized_status"] == "rto_in_transit"
+    assert reconcile_persisted_events(db, case) == "rto_in_progress"
+    assert case.resolution_outcome is None

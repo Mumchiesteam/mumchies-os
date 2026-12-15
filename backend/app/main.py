@@ -228,7 +228,9 @@ async def check_existing_shipping_document():
                             len(original), tuple(original[0].mediabox), len(pages), tuple(pages[0].mediabox),
                             awb in pages[0].extract_text())
             except Exception as exc:
-                log.warning("os_verify label error=%s http=%s", type(exc).__name__, getattr(exc, "http_status", None))
+                reasons = ["Untrusted Shadowfax", "Shadowfax did not provide", "Shadowfax returned no printable", "Could not fetch", "Shadowfax returned a non-JSON", "Shadowfax label download"]
+                reason = next((r for r in reasons if str(exc).startswith(r)), "other")
+                log.warning("os_verify label error=%s http=%s category=%s", type(exc).__name__, getattr(exc, "http_status", None), reason)
             result = await adapter.track_shipment({"awb": awb})
             log.warning("os_verify tracking=%s has_link=%s", result.status.value, bool(result.tracking_url))
         except Exception as exc:

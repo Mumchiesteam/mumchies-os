@@ -239,6 +239,30 @@ class ShadowfaxHTTPTransport:
             provider="shadowfax", operation="reconciliation",
         )
 
+    @staticmethod
+    async def _fetch_document(url: str) -> httpx.Response:
+        try:
+            parsed = httpx.URL(url)
+            host = parsed.host
+            approved = (host == "storage.googleapis.com" or host.endswith(".storage.googleapis.com")
+                        or host.endswith(".shadowfax.in")
+                        or (host.endswith(".amazonaws.com") and "s3" in host.split(".")))
+            if not approved or parsed.scheme != "https" or parsed.port not in (None, 443) or parsed.userinfo:
+                raise ProviderError("Untrusted Shadowfax label URL.", provider="shadowfax", operation="label")
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                async with client.stream("GET", parsed) as download:
+                    if download.status_code != 200:
+                        raise ProviderError("Shadowfax label download failed.", provider="shadowfax",
+                                            operation="label", http_status=download.status_code)
+                    content = bytearray()
+                    async for chunk in download.aiter_bytes():
+                        content.extend(chunk)
+                        if len(content) > 12 * 1024 * 1024:
+                            raise ProviderError("Shadowfax label exceeds 12 MB.", provider="shadowfax", operation="label")
+                    return httpx.Response(200, content=bytes(content))
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+            raise ProviderError("Could not fetch Shadowfax label.", provider="shadowfax", operation="label") from error
+
     async def generate_label(self, awb_number: str) -> tuple[bytes, str]:
         """Retrieve the official label for an existing AWB only."""
         awb = awb_number.strip()
@@ -250,6 +274,15 @@ class ShadowfaxHTTPTransport:
         )
         if response.status_code >= 400:
             self._json(response, "label")
+        # The current endpoint returns data.label_url. Legacy accounts may
+        # still stream the file directly. Never forward the courier token.
+        if response.content.lstrip().startswith(b"{"):
+            payload = self._json(response, "label")
+            data = payload.get("data") if isinstance(payload, dict) else None
+            url = str(data.get("label_url") or "").strip() if isinstance(data, dict) else ""
+            if not url:
+                raise ProviderError("Shadowfax did not provide a label URL.", provider="shadowfax", operation="label")
+            response = await self._fetch_document(url)
         # The documented endpoint can send a PDF as a generic download (or with
         # MIME parameters).  Trust a PDF only when its signature confirms it;
         # this keeps the adapter strict without rejecting the provider's valid

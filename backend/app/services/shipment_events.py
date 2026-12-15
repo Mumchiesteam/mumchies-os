@@ -173,6 +173,13 @@ def extract_tracking_events(result: TrackingResult) -> list[dict[str, Any]]:
     }]
 
 
+def effective_event_status(event: ShipmentEvent) -> str:
+    """Recover Shiprocket's descriptive label when the scan itself was opaque."""
+    if event.provider == "shiprocket" and event.normalized_status == "unknown":
+        return normalize_event_status(event.provider_status_code)
+    return event.normalized_status
+
+
 def _deduplication_key(*, provider: str, order_id: str, awb: str | None, event: dict[str, Any], normalized: str, occurred_at: datetime | None) -> str:
     stable = json.dumps({
         "provider": provider, "order_id": order_id, "awb": awb,
@@ -195,7 +202,10 @@ def append_tracking_events(
     for item in extract_tracking_events(result):
         occurred_at = item.get("timestamp") if isinstance(item.get("timestamp"), datetime) else _parse_datetime(item.get("timestamp"))
         normalized = normalize_event_status(item.get("status") or item.get("code"))
+        # Preserve the original event identity across the normalization change.
         key = _deduplication_key(provider=provider, order_id=order_id, awb=awb, event=item, normalized=normalized, occurred_at=occurred_at)
+        if normalized == "unknown" and provider == "shiprocket":
+            normalized = normalize_event_status(item.get("code"))
         if db.scalar(select(ShipmentEvent.id).where(ShipmentEvent.deduplication_key == key)):
             continue
         event = ShipmentEvent(
@@ -230,7 +240,7 @@ def shipment_event_history(db: Session, order_id: str) -> list[dict[str, Any]]:
         "id": event.id, "order_id": event.order_id, "order_number": event.order_number,
         "shipment_reference": event.shipment_reference, "provider": event.provider,
         "courier_service": event.courier_service, "awb": event.awb,
-        "provider_status_code": event.provider_status_code, "normalized_status": event.normalized_status,
+        "provider_status_code": event.provider_status_code, "normalized_status": effective_event_status(event),
         "provider_event_at": event.provider_event_at.isoformat() if event.provider_event_at else None,
         "recorded_at": event.recorded_at.isoformat(), "location": event.location,
         "message": event.message, "reason": event.reason,
