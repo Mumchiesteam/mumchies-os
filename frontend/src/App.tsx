@@ -1,3 +1,4 @@
+import { CheckoutRecovery } from './components/CheckoutRecovery'
 import { trackingLink } from './utils/tracking'
 import type { ReactNode } from 'react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -128,7 +129,7 @@ const newCourierSession = (orderId: string, generation: number): CourierSession 
   selectedKey: null, selectingKey: null, error: '', warnings: [],
 })
 
-const navItems = ['Dashboard', 'Orders', 'Analytics', 'NDR', 'Reconciliation', 'Reports', 'Settings'] as const
+const navItems = ['Dashboard', 'Orders', 'Analytics', 'NDR', 'Checkout Recovery', 'Reconciliation', 'Reports', 'Settings'] as const
 export const workspaceLoadsForPage = (page: typeof navItems[number]) => ({
   orders: page === 'Orders',
   reconciliation: page === 'Reconciliation',
@@ -1060,6 +1061,7 @@ function App() {
         }} />}
         {activePage === 'Analytics' && <AnalyticsPage showDiagnostics={['owner', 'admin'].includes(authUser?.role || '')} />}
         {activePage === 'Settings' && authUser?.role === 'owner' && <UsersPage />}
+        {activePage === 'Checkout Recovery' && <CheckoutRecovery canImport={['owner','admin'].includes(authUser?.role || '')} />}
         {activePage === 'NDR' && <NDRPage />}
         {activePage === 'Reports' && <ReportsPage path={reportPath} navigate={navigateReports} />}
         {activePage === 'Reconciliation' && <div>

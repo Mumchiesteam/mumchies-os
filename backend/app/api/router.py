@@ -1,3 +1,4 @@
+from app.api.routes.recovery import router as recovery_router
 from fastapi import APIRouter
 
 from app.api.routes.couriers import booking_router, router as couriers_router
@@ -31,3 +32,4 @@ api_router.include_router(analytics_router)
 api_router.include_router(courier_issues_router)
 api_router.include_router(reports_router)
 api_router.include_router(shadowfax_router)
+api_router.include_router(recovery_router)
