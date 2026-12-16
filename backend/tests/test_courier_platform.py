@@ -296,7 +296,7 @@ async def test_shadowfax_label_uses_documented_awb_endpoint_and_client_order_rec
         content, content_type, source_url = await transport.download_label({"awb": "SF-STAGE-1"})
         assert content == b"%PDF-1.4" and content_type == "application/pdf" and source_url is None
         assert requests[0].method == "POST" and requests[0].url.path == "/api/client/generate_label/"
-        assert json.loads(requests[0].content) == {"awb_number": "SF-STAGE-1", "file_type": "pdf", "include_sku_details": False}
+        assert json.loads(requests[0].content) == {"awb_number": "SF-STAGE-1", "file_type": "pdf", "include_sku_details": True}
         with pytest.raises(ProviderConfigurationError, match="does not document lookup by client_order_id"):
             await transport.find_booking("STAGE-1")
     finally:
