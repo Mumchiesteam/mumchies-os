@@ -303,6 +303,8 @@ function App() {
   const courierRequestRef = useRef<{ requestId: number; controller: AbortController } | null>(null)
   const courierSelectionInFlight = useRef<CourierSessionIdentity | null>(null)
   const drawerGenerationRef = useRef(0)
+  const [drawerLoad, setDrawerLoad] = useState(0)
+  const [drawerFailure, setDrawerFailure] = useState('')
   const [shipmentRefreshLoading, setShipmentRefreshLoading] = useState(false)
   const [shopifySyncLoading, setShopifySyncLoading] = useState(false)
   const [labelLoading, setLabelLoading] = useState(false)
@@ -472,6 +474,10 @@ function App() {
     const controller = new AbortController()
     const generation = drawerGenerationRef.current
     const orderId = selectedOrder.internalId
+    const timer = window.setTimeout(() => {
+      controller.abort()
+      if (generation === drawerGenerationRef.current) setDrawerFailure('Order details timed out. Reload to check the latest address and booking status.')
+    }, 15000)
     void (async () => {
       setBookingEligibility(null)
       setAddressSaveError('')
@@ -505,23 +511,27 @@ function App() {
         setCourierSession({ ...currentSession, selectedKey: courierSelectionKey(ops.selected_courier) })
       }
       setBookingEligibility(ops.booking_eligibility ?? null)
+      if (!ops.booking_eligibility && !ops.shipment?.awb) setAddressEligibilityError('Could not verify eligibility. Check again before booking.')
     })().catch((err) => {
       if (controller.signal.aborted || !isCurrentDrawerRequest({ orderId, generation }, selectedOrderId, drawerGenerationRef.current)) return
+      setDrawerFailure('Order details could not be loaded. Reload before booking.')
       setOperations(null)
       setShadowfaxPincodeRecommendation(null)
       const currentSession = courierSessionRef.current
       if (currentSession && isCurrentDrawerRequest(currentSession, selectedOrderId, drawerGenerationRef.current)) {
         setCourierSession({ ...currentSession, phase: 'error', error: (err as Error).message || 'Could not load order operations and courier eligibility.' })
       }
-    })
-    return () => controller.abort()
+    }).finally(() => window.clearTimeout(timer))
+    return () => { window.clearTimeout(timer); controller.abort() }
     // Drawer refresh is keyed only by identity. Local row updates after a save
     // must not re-run Shopify-backed drawer reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedOrderId])
+  }, [selectedOrderId, drawerLoad])
 
   const openOrder = (orderId: string) => {
     drawerGenerationRef.current += 1
+    setDrawerFailure('')
+    setDrawerLoad(value => value + 1)
     courierRequestRef.current?.controller.abort()
     courierRequestRef.current = null
     courierSelectionInFlight.current = null
@@ -646,7 +656,7 @@ function App() {
       setCallComment('')
       setNotice('Call attempt saved')
       if (submittedCallResult === 'Confirmed') {
-        void getBookingEligibility(orderId).then(result => {
+        void getBookingEligibility(orderId, AbortSignal.timeout(12000)).then(result => {
           if (generation === drawerGenerationRef.current && selectedOrderId === orderId) setBookingEligibility(result)
         }).catch(() => undefined)
       }
@@ -667,7 +677,7 @@ function App() {
 
   const refreshAddressBookingEligibility = async (orderId: string, generation: number) => {
     try {
-      const freshEligibility = await getBookingEligibility(orderId)
+      const freshEligibility = await getBookingEligibility(orderId, AbortSignal.timeout(12000))
       if (generation === drawerGenerationRef.current && selectedOrderId === orderId) {
         setBookingEligibility(freshEligibility)
         setAddressEligibilityError('')
@@ -792,9 +802,11 @@ function App() {
         client_context_key: quoteContext.key,
       }, controller.signal)
       const current = courierSessionRef.current
-      if (controller.signal.aborted || result.client_context_key !== quoteContext.key || !isCurrentCourierSession(current, { orderId, generation, contextKey: quoteContext.key, requestId })) return
+      if (controller.signal.aborted || !isCurrentCourierSession(current, { orderId, generation, contextKey: quoteContext.key, requestId })) return
+      if (result.client_context_key !== quoteContext.key) throw new Error('Courier details changed. Refresh courier options.')
       const active = current as CourierSession
       setBookingEligibility(result.booking_readiness)
+      setAddressEligibilityError('')
       const providerRank: Record<CourierQuote['provider'], number> = { shadowfax: 0, delhivery: 1, shiprocket: 2 }
       const sorted = [...(result.couriers ?? [])].sort((a, b) => providerRank[a.provider] - providerRank[b.provider])
       const lookupError = result.lookup_status === 'manual_only'
@@ -1198,6 +1210,8 @@ function App() {
           setCallComment={setCallComment}
           addressDraft={addressDraft}
           setAddressDraft={setAddressDraft}
+          drawerFailure={drawerFailure}
+          retryDrawer={() => openOrder(selectedOrder.internalId)}
           addressInitializing={addressInitializing}
           drawerGeneration={addressDraftGeneration}
           courierSyncMessage={courierSyncMessage}
@@ -1365,6 +1379,8 @@ const OrderDrawer = memo(function OrderDrawer({
   setCallComment,
   addressDraft,
   setAddressDraft,
+  drawerFailure,
+  retryDrawer,
   addressInitializing,
   drawerGeneration,
   courierSyncMessage,
@@ -1433,6 +1449,8 @@ const OrderDrawer = memo(function OrderDrawer({
     state: string
     pincode: string
   }) => void
+  drawerFailure: string
+  retryDrawer: () => void
   addressInitializing: boolean
   drawerGeneration: number | null
   courierSyncMessage: string
@@ -1540,8 +1558,8 @@ const OrderDrawer = memo(function OrderDrawer({
       : { enabled: false, reason: activeQuoteSession.bookingReadiness.missing_requirements[0] || 'Booking requirements are not met' }
     : { enabled: false, reason: 'Courier options are updating for these shipment details.' }
   const quoteReadiness = activeQuoteSession?.bookingReadiness ?? null
-  const preparingBooking = addressInitializing || bookingEligibility === null || courierSession?.phase === 'loading'
-  const canBookShipment = quoteReadiness !== null
+  const preparingBooking = addressInitializing || courierSession?.phase === 'loading'
+  const canBookShipment = !addressInitializing && !drawerFailure && bookingEligibility !== null && quoteReadiness !== null
     && nonPackageMissing.length === 0
     && packageValid
     && Boolean(selectedCourierKey)
@@ -1571,8 +1589,10 @@ const OrderDrawer = memo(function OrderDrawer({
     ...(!packageDraft.breadth_cm || !Number.isFinite(packageDimensions[1]) || packageDimensions[1] <= 0 ? ['Package breadth missing'] : []),
     ...(!packageDraft.height_cm || !Number.isFinite(packageDimensions[2]) || packageDimensions[2] <= 0 ? ['Package height missing'] : []),
   ]
-  const bookingBlocker = preparingBooking
-    ? 'Preparing booking…'
+  const bookingBlocker = drawerFailure ? 'Reload order details before booking'
+    : courierSession?.error ? 'Check the courier message above'
+    : preparingBooking ? (addressInitializing ? 'Loading order details…' : 'Checking courier availability…')
+    : bookingEligibility === null ? 'Check address and booking eligibility'
     : selectingCourierKey
     ? 'Selecting courier…'
     : activeQuoteSession?.bookingReadiness?.shipment_exists
@@ -1640,6 +1660,7 @@ const OrderDrawer = memo(function OrderDrawer({
           </Section>
 
           <Section title="Shipping Address" subtitle={<span className={hasVerifiedAddress ? 'text-emerald-700' : 'text-amber-700'}>{verificationLine}</span>}>
+            {drawerFailure && <div role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{drawerFailure} <button type="button" className="font-semibold underline" onClick={retryDrawer}>Reload order</button></div>}
             <fieldset disabled={addressInitializing} aria-busy={addressInitializing}>
             <div className="grid gap-2 sm:grid-cols-2">
               <Field disabled={addressInitializing} label="Customer Name" value={addressDraft.customer_name} onChange={value => setAddressDraft({ ...addressDraft, customer_name: value })} />
@@ -1759,12 +1780,12 @@ const OrderDrawer = memo(function OrderDrawer({
               <div className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-600">
                 <p className="font-medium text-slate-700">Eligibility</p>
                 {bookingEligibility === null
-                  ? <p className="mt-1">Checking eligibility…</p>
+                  ? <p className="mt-1">{drawerFailure ? 'Reload order details.' : preparingBooking ? 'Checking eligibility…' : 'Eligibility unavailable. Verify the address or refresh courier options.'}</p>
                   : visibleMissing.length === 0
                     ? <p className="mt-1">Eligible for courier lookup</p>
                     : <ul className="mt-1 list-disc space-y-0.5 pl-5">{visibleMissing.map(requirement => <li key={requirement}>{requirement}</li>)}</ul>}
               </div>
-              {courierSession?.error && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{courierSession.error}{courierSession.error.startsWith('Shiprocket cleanup') ? <button onClick={onRetryShiprocketCleanup} className="ml-3 rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold">Retry cleanup</button> : <button onClick={() => { autoLookupKeyRef.current = ''; if (drawerGeneration !== null && currentQuoteContextKey) onCheckCouriers(packageNumbers, { key: currentQuoteContextKey, address: quoteAddress, generation: drawerGeneration }) }} className="ml-3 rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold">Retry courier lookup</button>}</div>}
+              {!drawerFailure && courierSession?.error && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{courierSession.error}{courierSession.error.startsWith('Delhivery reported insufficient wallet balance') ? null : courierSession.error.startsWith('Shiprocket cleanup') ? <button onClick={onRetryShiprocketCleanup} className="ml-3 rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold">Retry cleanup</button> : <button onClick={() => { autoLookupKeyRef.current = ''; if (drawerGeneration !== null && currentQuoteContextKey) onCheckCouriers(packageNumbers, { key: currentQuoteContextKey, address: quoteAddress, generation: drawerGeneration }) }} className="ml-3 rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold">Retry courier lookup</button>}</div>}
               {canCheckCouriers && activeQuoteSession?.phase === 'ready' && drawerGeneration !== null && (
                 <button type="button" disabled={Boolean(selectingCourierKey) || bookingLoading}
                   onClick={() => onCheckCouriers(packageNumbers, { key: currentQuoteContextKey, address: quoteAddress, generation: drawerGeneration })}

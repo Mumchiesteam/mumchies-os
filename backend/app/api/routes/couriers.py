@@ -42,6 +42,7 @@ from app.services.shopify_fulfillment import ShopifyFulfillmentSynchronizer, Sho
 from app.services.temporary_shadowfax_repair import repair_legacy_shadowfax_test_324541
 from app.services.shadowfax_rates import bengaluru_origin_rate
 from app.services.reliability_state import (
+    _delhivery_balance_error,
     BookingReserved, booking_failed_before_provider_request, booking_finished,
     booking_submitted, current_address, reserve_booking,
 )
@@ -309,7 +310,7 @@ async def _load_order(order_id: str) -> ShopifyOrder:
 
 async def _load_context(order_id: str, db: Session) -> tuple[ShopifyOrder, dict[str, object], dict[str, object] | None]:
     order = await _load_order(order_id)
-    operations = OrderOperationsStore.get(order_id)
+    operations = await asyncio.to_thread(OrderOperationsStore.get, order_id)
     shipment = get_shipment(db, order_id)
     return order, operations, shipment_snapshot(shipment) if shipment else None
 
@@ -865,7 +866,7 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
         cached = ShopifyService().get_cached_order(order_id) if payload.drawer_generation is not None else None
         if cached is not None and str(cached.order_id) == order_id:
             order = cached
-            operations = OrderOperationsStore.get(order_id)
+            operations = await asyncio.to_thread(OrderOperationsStore.get, order_id)
             local = get_shipment(db, order_id)
             shipment = shipment_snapshot(local) if local else None
         else:
@@ -1602,7 +1603,7 @@ async def shiprocket_book_shipment(
         order = await _load_order(order_id)
         stages["fresh_shopify_integrity_get"] = (time.perf_counter() - stage_started) * 1000
         stage_started = time.perf_counter()
-        operations = OrderOperationsStore.get(order_id)
+        operations = await asyncio.to_thread(OrderOperationsStore.get, order_id)
         durable_address = current_address(db, order_id)
         if durable_address is not None:
             operations = {**operations, "address_revision": durable_address.revision,
@@ -1619,6 +1620,12 @@ async def shiprocket_book_shipment(
         if existing and has_persisted_provider_booking_evidence(shipment_snapshot(existing)):
             return {"provider": existing.provider or "shiprocket", "existing": True, "shipment": shipment_snapshot(existing)}
         if existing and has_uncertain_provider_booking(shipment_snapshot(existing)):
+            if existing.provider == "delhivery":
+                from app.models.shiprocket import BookingReservation
+                previous = db.get(BookingReservation, order_id)
+                reason = _delhivery_balance_error(getattr(previous, "error", None))
+                if reason:
+                    raise HTTPException(status_code=409, detail=reason)
             raise HTTPException(status_code=409, detail="A submitted booking request has an uncertain outcome. Reconcile it before retrying.")
 
         # Backend duplicate-booking guard: reject outright (not just via eligibility) if any
@@ -1760,7 +1767,7 @@ async def shiprocket_book_shipment(
         raise
     except DelhiveryError as error:
         if reservation is not None: booking_finished(db, order_id, state="uncertain", error=str(error))
-        raise HTTPException(status_code=502, detail={"message": str(error), "upstream_status": error.status_code}) from error
+        raise HTTPException(status_code=502, detail={"message": _delhivery_balance_error(error) or str(error), "upstream_status": error.status_code}) from error
     except httpx.HTTPError as error:
         if reservation is not None: booking_finished(db, order_id, state="uncertain", error=str(error))
         raise HTTPException(status_code=502, detail={"message": "Unable to reach Delhivery. No automatic retry was attempted."}) from error
@@ -1801,7 +1808,7 @@ async def preview_booking_context(order_id: str, payload: BookingPreviewPayload,
         raise HTTPException(status_code=409, detail="Booking preview belongs to a different order.")
     shopify = ShopifyService()
     order = shopify.get_cached_order(order_id) or await _load_order(order_id)
-    operations = OrderOperationsStore.get(order_id)
+    operations = await asyncio.to_thread(OrderOperationsStore.get, order_id)
     local_shipment = get_shipment(db, order_id)
     shipment = shipment_snapshot(local_shipment) if local_shipment else None
     if has_existing_shipment_evidence(order, operations, shipment):

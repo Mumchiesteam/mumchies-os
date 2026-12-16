@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import logging
 import time
 from copy import deepcopy
@@ -82,8 +84,16 @@ class OrderOperationsStore:
     @classmethod
     def _write_all(cls, payload: dict[str, Any]) -> None:
         started = time.perf_counter()
-        with OPS_FILE.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        # Serialize once, then atomically replace the file. Avoid thousands
+        # of small writes and never truncate the current store on failure.
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        with tempfile.NamedTemporaryFile(dir=OPS_FILE.parent, mode="w", encoding="utf-8", delete=False) as handle:
+            try:
+                handle.write(encoded)
+                handle.close()
+                os.replace(handle.name, OPS_FILE)
+            finally:
+                Path(handle.name).unlink(missing_ok=True)
         LOGGER.info("order_operations_write duration_ms=%.2f records=%d file_bytes=%d rss_mb=%s", (time.perf_counter() - started) * 1000, len(payload), OPS_FILE.stat().st_size, rss_mb())
 
     @classmethod

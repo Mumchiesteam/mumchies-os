@@ -110,7 +110,12 @@ def recover_interrupted_address_syncs(db: Session) -> list[tuple[str, int, dict]
             sync_status="failed", sync_error="address-sync lease expired before completion", updated_at=now))
     db.commit()
     jobs = db.query(AddressSyncOperation).filter(AddressSyncOperation.status.in_(["pending", "failed"])).order_by(AddressSyncOperation.created_at).all()
-    return [(job.order_id, job.revision, dict(job.address)) for job in jobs]
+    # Invalid payloads require a fresh operator save. Never silently replay a
+    # previously rejected address after a code change or courier dispatch.
+    return [(job.order_id, job.revision, dict(job.address)) for job in jobs
+            if not (job.status == "failed" and any(reason in (job.error or "") for reason in (
+                "Shopify rejected the order address update", "Shopify customer address update failed (422)",
+            )))]
 
 
 def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str) -> BookingReservation:
@@ -171,3 +176,11 @@ def booking_finished(db: Session, order_id: str, *, state: str, error: str | Non
     db.execute(update(BookingReservation).where(BookingReservation.order_id == order_id).values(
         state=state, error=error, completed_at=_now(), updated_at=_now()))
     db.commit()
+
+
+def _delhivery_balance_error(error):
+    if "insufficient balance" in str(error or "").casefold():
+        return ("Delhivery reported insufficient wallet balance. Check the Delhivery portal for this order "
+                "before booking again. If an AWB exists, reconcile it. Otherwise recharge and confirm "
+                "no shipment was created before retrying.")
+    return None

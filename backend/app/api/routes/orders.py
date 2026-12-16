@@ -527,8 +527,8 @@ async def get_order_operations(order_id: str, db: Session = Depends(get_db)) -> 
     async def current_order():
         started = time.perf_counter()
         try:
-            order = await ShopifyService().get_order(order_id)
-        except (ShopifyConfigurationError, httpx.HTTPError):
+            order = await asyncio.wait_for(ShopifyService().get_order(order_id), timeout=10)
+        except (ShopifyConfigurationError, ShopifySyncError, httpx.HTTPError, asyncio.TimeoutError):
             order = None
         return order, (time.perf_counter() - started) * 1000
 
@@ -566,6 +566,13 @@ async def get_order_operations(order_id: str, db: Session = Depends(get_db)) -> 
     else:
         local = get_shipment(db, order_id)
         shipment = shipment_snapshot(local) if local else None
+    if shipment and shipment.get("provider") == "delhivery" and shipment.get("booking_status") in {"manifest_partial", "manifest_unknown"} and not shipment.get("awb"):
+        from app.models.shiprocket import BookingReservation
+        from app.services.reliability_state import _delhivery_balance_error
+        previous = db.get(BookingReservation, order_id)
+        reason = _delhivery_balance_error(getattr(previous, "error", None))
+        if reason:
+            shipment = {**shipment, "reconciliation_error": reason}
     if shipment is not None:
         operations = {**operations, "shipment": shipment}
     eligibility = ShiprocketService().evaluate_booking_eligibility(order, operations, shipment) if order is not None else None
@@ -870,7 +877,7 @@ async def _sync_saved_address(order_id: str, revision: int, payload: AddressPayl
                 status, error = "failed", str(exc)
             still_current = finish_address_sync(background_db, order_id, revision, str(job.lease_token), status=status, error=error)
             if still_current and results is not None:
-                OrderOperationsStore.save_address_sync_results(order_id, {**results, "revision": revision, "status": status})
+                await asyncio.to_thread(OrderOperationsStore.save_address_sync_results, order_id, {**results, "revision": revision, "status": status})
     except Exception:  # noqa: BLE001 - failure is retained by the sync routine where classifiable
         logging.getLogger(__name__).exception("address_sync_background_failed order_id=%s", order_id)
     finally:

@@ -340,6 +340,12 @@ class ShopifyService:
         return next((address for address in saved if cls._normalized_address(address) == target), None)
 
     async def update_order_shipping_address(self, order_id: str, corrected: dict[str, Any]) -> None:
+        shipping = self._shopify_address(corrected)
+        shipping["firstName"] = shipping.pop("first_name")
+        shipping["lastName"] = shipping.pop("last_name")
+        if str(shipping["country"]).strip().casefold() in {"india", "in"}:
+            shipping.pop("country")
+            shipping["countryCode"] = "IN"
         query = """mutation OrderAddressUpdate($input: OrderInput!) {
           orderUpdate(input: $input) { order { id } userErrors { field message } }
         }"""
@@ -348,7 +354,7 @@ class ShopifyService:
             "variables": {
                 "input": {
                     "id": f"gid://shopify/Order/{order_id}",
-                    "shippingAddress": self._shopify_address(corrected),
+                    "shippingAddress": shipping,
                 }
             },
         }
@@ -376,7 +382,15 @@ class ShopifyService:
     ) -> dict[str, Any]:
         addresses = await self.get_customer_addresses(customer_id)
         matched = self.match_customer_address(original, addresses)
-        body = {"address": self._shopify_address(corrected)}
+        desired = self._shopify_address(corrected)
+        # A previous partial sync may already have stored the corrected address.
+        exact = next((a for a in addresses if all(
+            str(a.get(k) or "").strip().casefold() == str(v or "").strip().casefold()
+            for k, v in desired.items()
+        )), None)
+        if exact and exact.get("id") and not set_as_default:
+            return {"created": False, "address_id": str(exact["id"]), "preserved_default": bool(exact.get("default"))}
+        body = {"address": desired}
         async with httpx.AsyncClient(timeout=20.0) as client:
             if matched and matched.get("id") is not None:
                 address_id = str(matched["id"])
