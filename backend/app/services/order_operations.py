@@ -84,21 +84,57 @@ class OrderOperationsStore:
     @classmethod
     def _write_all(cls, payload: dict[str, Any]) -> None:
         started = time.perf_counter()
-        # Serialize once, then atomically replace the file. Avoid thousands
-        # of small writes and never truncate the current store on failure.
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        with tempfile.NamedTemporaryFile(dir=OPS_FILE.parent, mode="w", encoding="utf-8", delete=False) as handle:
+        # Keep a compact JSON object compatible with existing readers. Only
+        # encode one record at a time, indexing byte ranges under the store lock.
+        offsets = {}
+        with tempfile.NamedTemporaryFile(dir=OPS_FILE.parent, mode="wb", buffering=131072, delete=False) as handle:
             try:
-                handle.write(encoded)
+                handle.write(b"{")
+                for index, (key, value) in enumerate(payload.items()):
+                    if not isinstance(key, str):
+                        # Match the JSON encoder's numeric order ID conversion.
+                        key = json.dumps(key, allow_nan=False) if isinstance(key, (int, float)) or key is None else key
+                        if not isinstance(key, str):
+                            raise TypeError("Invalid order ID")
+                    if index:
+                        handle.write(b",")
+                    handle.write(json.dumps(key, ensure_ascii=False).encode("utf-8"))
+                    handle.write(b":")
+                    row = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    offsets[key] = (handle.tell(), len(row))
+                    handle.write(row)
+                handle.write(b"}")
+                handle.flush()
+                identity = cls._identity(os.fstat(handle.fileno()))
                 handle.close()
                 os.replace(handle.name, OPS_FILE)
+                cls._index = (identity, offsets)
             finally:
                 Path(handle.name).unlink(missing_ok=True)
         LOGGER.info("order_operations_write duration_ms=%.2f records=%d file_bytes=%d rss_mb=%s", (time.perf_counter() - started) * 1000, len(payload), OPS_FILE.stat().st_size, rss_mb())
 
+    # Never persist a separate index. After restart or external replacement,
+    # use the original full reader until the next successful atomic write.
+    _index = None
+
+    @staticmethod
+    def _identity(stat: os.stat_result) -> tuple[int, ...]:
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
     @classmethod
     def get(cls, order_id: str) -> dict[str, Any]:
         with cls._lock:
+            if cls._index is not None and OPS_FILE.exists():
+                identity, offsets = cls._index
+                with OPS_FILE.open("rb") as handle:
+                    if cls._identity(os.fstat(handle.fileno())) == identity:
+                        location = offsets.get(order_id)
+                        if location is None:
+                            return deepcopy(cls._default_record)
+                        start, size = location
+                        handle.seek(start)
+                        return json.loads(handle.read(size))
+                cls._index = None
             return cls._read_all().get(order_id, deepcopy(cls._default_record))
 
     @staticmethod
