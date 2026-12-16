@@ -139,7 +139,7 @@ def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str
                 ),
             ),
         ).values(idempotency_key=uuid4().hex, provider=provider, context_hash=context_hash,
-                 state="reserved", error=None, completed_at=None, updated_at=now).execution_options(
+                 state="reserved", error=None, completed_at=None, provider_request_started_at=None, updated_at=now).execution_options(
                      synchronize_session=False)).rowcount
         if refreshed == 1:
             db.commit()

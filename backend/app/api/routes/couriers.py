@@ -832,6 +832,22 @@ async def booking_eligibility(order_id: str, db: Session = Depends(get_db)) -> d
     }
 
 
+def _shadowfax_rejected_pin(shipment):
+    """Only an explicit rejection without shipment evidence may release a new attempt."""
+    import re
+    if not shipment or shipment.get("provider") != "shadowfax" or shipment.get("booking_status") != "booking_failed":
+        return None
+    if has_persisted_provider_booking_evidence(shipment) or any(
+        shipment.get(key) for key in ("provider_order_id", "booked_at", "shopify_fulfillment_id")
+    ):
+        return None
+    match = re.fullmatch(
+        r"Invalid Delivery Pincode\.\s*Pincode\s+([0-9]{6})\s+is not (?:serviceble|serviceable)\.?",
+        str(shipment.get("reconciliation_error") or "").strip(), re.I,
+    )
+    return match.group(1) if match else None
+
+
 @router.post("/orders/{order_id}/couriers/check")
 async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, object]:
     provider_warnings: list[str] = []
@@ -917,7 +933,13 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
         quote_address = _order_latest_address(order, quote_operations) or {}
         shadowfax_rate = bengaluru_origin_rate(quote_address.get("state"), quote_address.get("city"))
         shadowfax = ShadowfaxAdapter()
+        rejected_pin = _shadowfax_rejected_pin(shipment)
+        if rejected_pin and rejected_pin == str(delivery_postcode):
+            provider_warnings.append(f"Shadowfax rejected delivery to {rejected_pin}. Choose another courier.")
+
         async def shadowfax_quotes():
+            if rejected_pin and rejected_pin == str(delivery_postcode):
+                return None
             if not settings.shadowfax_direct_booking_enabled or not shadowfax.configured or not delivery_postcode:
                 return None
             started = time.perf_counter()
@@ -1599,10 +1621,24 @@ async def shiprocket_book_shipment(
             _validate_shadowfax_booking_request(provider_payload)
             _assert_booking_payload(context, "shadowfax", provider_payload)
             booking_submitted(db, order_id)
-            result = await CourierPlatformService().book(
-                db, order_id=order_id, merchant_order_id=order.order_number,
-                adapter=ShadowfaxAdapter(), request=provider_payload, operator=actor,
-            )
+            try:
+                result = await CourierPlatformService().book(
+                    db, order_id=order_id, merchant_order_id=order.order_number,
+                    adapter=ShadowfaxAdapter(), request=provider_payload, operator=actor,
+                )
+            except ProviderError as error:
+                current = shipment_snapshot(get_shipment(db, order_id))
+                pin = _shadowfax_rejected_pin(current)
+                if (pin and error.provider == "shadowfax" and not error.uncertain
+                        and str(error) == current.get("reconciliation_error")):
+                    booking_finished(db, order_id, state="failed", error=str(error))
+                    raise HTTPException(status_code=409, detail=(
+                        f"Shadowfax rejected delivery to {pin}. Refresh courier options and select another courier."
+                    )) from error
+                booking_finished(db, order_id, state="uncertain", error=str(error))
+                raise HTTPException(status_code=409, detail=(
+                    "Shadowfax booking could not be confirmed. Check for an existing AWB before retrying."
+                )) from error
             # CourierPlatformService persists the confirmed AWB/provider IDs before this
             # asynchronous Shopify fulfillment work is scheduled.
             upsert_shipment(db, order_id, shopify_fulfillment_sync_status="pending", shopify_fulfillment_sync_error=None)
