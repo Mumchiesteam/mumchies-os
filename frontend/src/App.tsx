@@ -3,6 +3,7 @@ import { trackingLink } from './utils/tracking'
 import type { ReactNode } from 'react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  apiBase, apiFetch,
   addOrderCallLog,
   recordCodWhatsAppOpened,
   saveManualShadowfaxShipment,
@@ -1310,6 +1311,38 @@ const OrderRow = memo(function OrderRow({ order, repeat, onClick, drawerEnabled 
   )
 })
 
+type PriorShipment = { number: string; courier: string; status: string; date: string; delivered_date: boolean }
+
+function PriorShipments({ orderId }: { orderId: string }) {
+  const [rows, setRows] = useState<PriorShipment[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const timer = window.setTimeout(() => controller.abort(), 8500)
+    void apiFetch(`${apiBase}/api/v1/orders/${orderId}/prior-shipments`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error()
+        const items = await response.json()
+        if (!Array.isArray(items)) throw new Error()
+        if (active) setRows(items)
+      })
+      .catch(() => { if (active) setFailed(true) })
+      .finally(() => window.clearTimeout(timer))
+    return () => { active = false; window.clearTimeout(timer); controller.abort() }
+  }, [orderId])
+  return <div className="rounded-lg border border-violet-100 bg-violet-50 px-3 py-2 text-xs text-slate-700">
+    <h4 className="font-semibold text-violet-900">Previous shipments for this customer</h4>
+    {failed ? 'History unavailable' : !rows ? 'Loading history…' : !rows.length ? 'No previous shipments found in recent Shopify orders.' :
+      rows.map((row, index) => <div key={index} className="mt-2 flex flex-wrap items-center justify-between gap-1">
+        <div><strong>{row.courier}</strong>
+          <div className="text-slate-500">#{row.number} · {row.delivered_date ? 'Delivered' : 'Ordered'} {new Date(row.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}</div>
+        </div>
+        <span className={row.status === 'Delivered' ? 'font-semibold text-emerald-700' : 'font-medium text-amber-800'}>{row.status}</span>
+      </div>)}
+  </div>
+}
+
 const OrderDrawer = memo(function OrderDrawer({
   order,
   repeat,
@@ -1697,6 +1730,7 @@ const OrderDrawer = memo(function OrderDrawer({
 
           <Section title="Courier Booking">
             <div className="space-y-3 text-sm text-slate-600">
+              {(repeat || order.isRepeatCustomer) && <PriorShipments key={order.internalId} orderId={order.internalId} />}
               {hasShipmentEvidence(order) && !shipment ? (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-600">
                   This order already has an existing shipment or fulfilment (see Tracking above). Booking controls are unavailable to prevent a duplicate shipment.
