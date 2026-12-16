@@ -1311,7 +1311,9 @@ const OrderRow = memo(function OrderRow({ order, repeat, onClick, drawerEnabled 
   )
 })
 
-type PriorShipment = { number: string; courier: string; status: string; date: string; delivered_date: boolean }
+type PriorShipment = { number: string; courier: string; status: string; date: string; delivered_date: boolean; channel?: string | null; transit_days?: number | null; total_days?: number | null }
+
+const dayCount = (days: number) => `${days} ${days === 1 ? "day" : "days"}`
 
 function PriorShipments({ orderId }: { orderId: string }) {
   const [rows, setRows] = useState<PriorShipment[] | null>(null)
@@ -1335,8 +1337,11 @@ function PriorShipments({ orderId }: { orderId: string }) {
     <h4 className="font-semibold text-violet-900">Previous shipments for this customer</h4>
     {failed ? 'History unavailable' : !rows ? 'Loading history…' : !rows.length ? 'No previous shipments found in recent Shopify orders.' :
       rows.map((row, index) => <div key={index} className="mt-2 flex flex-wrap items-center justify-between gap-1">
-        <div><strong>{row.courier}</strong>
+        <div><strong>{row.courier}</strong> · {row.channel ? 'via ' + row.channel : 'Booking source unknown'}
           <div className="text-slate-500">#{row.number} · {row.delivered_date ? 'Delivered' : 'Ordered'} {new Date(row.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}</div>
+          {(row.transit_days != null || row.total_days != null) && <div className="mt-1 text-slate-700">
+            {[row.transit_days != null && dayCount(row.transit_days) + ' in transit', row.total_days != null && dayCount(row.total_days) + ' from order to delivery'].filter(Boolean).join(' · ')}
+          </div>}
         </div>
         <span className={row.status === 'Delivered' ? 'font-semibold text-emerald-700' : 'font-medium text-amber-800'}>{row.status}</span>
       </div>)}

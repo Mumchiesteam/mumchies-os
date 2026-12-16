@@ -1485,7 +1485,35 @@ async def verify_order_address(order_id: str, payload: VerifyAddressPayload, req
 
 
 
-def _prior_shipments(order: dict) -> list[dict]:
+def _delivery_days(start, end):
+    if not start or not end:
+        return None
+    ist = ZoneInfo("Asia/Kolkata")
+    first, last = (datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (start, end))
+    if last < first:
+        return None
+    return (last.astimezone(ist).date() - first.astimezone(ist).date()).days
+
+
+def _booking_channel(past, shipment, providers):
+    from urllib.parse import urlsplit
+    channels = set()
+    for track in shipment.get("trackingInfo") or []:
+        key = (past["id"].rsplit("/", 1)[-1], track.get("number"))
+        channel = {"delhivery": "Delhivery Direct", "shadowfax": "Shadowfax Direct",
+                   "shiprocket": "Shiprocket"}.get(providers.get(key))
+        if not channel:
+            try:
+                host = urlsplit(track.get("url") or "").hostname or ""
+            except ValueError:
+                host = ""
+            if host == "shiprocket.co" or host.endswith(".shiprocket.co") or host == "shiprocket.in" or host.endswith(".shiprocket.in"):
+                channel = "Shiprocket"
+        channels.add(channel)
+    return channels.pop() if len(channels) == 1 else None
+
+
+def _prior_shipments(order: dict, providers=None) -> list[dict]:
     rows = []
     customer = order.get("customer") or {}
     for past in (customer.get("orders") or {}).get("nodes", []):
@@ -1501,6 +1529,9 @@ def _prior_shipments(order: dict) -> list[dict]:
                 state = "DELIVERY_UNCONFIRMED"
             carriers = list(dict.fromkeys(t["company"] for t in shipment.get("trackingInfo", []) if t.get("company")))
             rows.append({
+                "channel": _booking_channel(past, shipment, providers or {}),
+                "transit_days": _delivery_days(shipment.get("inTransitAt"), shipment.get("deliveredAt")),
+                "total_days": _delivery_days(past["createdAt"], shipment.get("deliveredAt")),
                 "number": past["name"].lstrip("#"),
                 "courier": ", ".join(carriers) or "Courier unknown",
                 "status": state.replace("_", " ").capitalize(),
@@ -1513,13 +1544,13 @@ def _prior_shipments(order: dict) -> list[dict]:
 
 
 @router.get("/{order_id}/prior-shipments")
-async def prior_shipments(order_id: str, response: Response) -> list[dict]:
+async def prior_shipments(order_id: str, response: Response, db: Session = Depends(get_db)) -> list[dict]:
     response.headers["Cache-Control"] = "private, no-store"
     if not order_id.isdecimal():
         raise HTTPException(status_code=400, detail="Invalid order ID")
     query = """query PriorShipments($id: ID!) {
   order(id: $id) { id createdAt customer { orders(first: 12, sortKey: CREATED_AT, reverse: true) {
-    nodes { id name createdAt fulfillments(first: 3) { status displayStatus deliveredAt trackingInfo(first: 2) { company number } } }
+    nodes { id name createdAt fulfillments(first: 3) { status displayStatus inTransitAt deliveredAt trackingInfo(first: 2) { company number url } } }
   } } }
 }"""
     try:
@@ -1530,5 +1561,12 @@ async def prior_shipments(order_id: str, response: Response) -> list[dict]:
         raise HTTPException(status_code=503, detail="Shipment history unavailable") from exc
     if not data.get("order"):
         raise HTTPException(status_code=404, detail="Order unavailable")
-    return _prior_shipments(data["order"])
+    from app.models.shiprocket import ShiprocketShipment
+    customer = data["order"].get("customer") or {}
+    ids = [node["id"].rsplit("/", 1)[-1] for node in (customer.get("orders") or {}).get("nodes", [])]
+    s = ShiprocketShipment
+    providers = {(oid, awb): provider for oid, awb, provider in db.execute(
+        select(s.order_id, s.awb, s.provider).where(s.order_id.in_(ids), s.awb.is_not(None), s.booking_status == "booked")
+    ) if awb}
+    return _prior_shipments(data["order"], providers)
 
