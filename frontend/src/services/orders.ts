@@ -972,7 +972,7 @@ export async function bookShiprocketShipment(orderId: string, payload: {
   draft_order_id: string
   address_revision: number
   booking_context_hash: string
-}): Promise<{ provider: string; shipment?: Order['shipment']; existing?: boolean; warning?: string; shiprocket_cleanup?: { status: string; error?: string } }> {
+}): Promise<{ provider: string; shipment?: Order['shipment']; existing?: boolean; pickup_outcome?: "scheduled" | "unconfirmed"; warning?: string; shiprocket_cleanup?: { status: string; error?: string } }> {
   const response = await apiFetch(`${apiBase}/api/v1/orders/${orderId}/book`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

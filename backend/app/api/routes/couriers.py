@@ -1553,6 +1553,42 @@ def _finish_booking_response(
     }
 
 
+async def _request_new_shiprocket_pickup(service, result, shipment, order_id, actor):
+    """Run once inside the winning booking request, after AWB persistence. Never retry a POST."""
+    if not shipment or shipment.get("provider") != "shiprocket" or result.get("reconciled"):
+        return None
+    awb = shipment.get("awb")
+    assignment = result.get("assignment")
+    if not awb or shipment.get("booking_status") != "booked" or not isinstance(assignment, dict):
+        return None
+    if str(ShiprocketService._nested_value(assignment, "awb_code", "awb") or "") != str(awb):
+        return None
+    sid = str(shipment.get("shipment_id") or "")
+    outcome = "unconfirmed"
+    try:
+        assigned_id = ShiprocketService._nested_value(assignment, "shipment_id")
+        if ShiprocketService._nested_value(assignment, "pickup_token_number", "pickup_scheduled_date"):
+            outcome = "scheduled"
+        elif sid.isdecimal() and int(sid) > 0 and (not assigned_id or str(assigned_id) == sid):
+            response = await asyncio.wait_for(service._post(
+                "https://apiv2.shiprocket.in/v1/external/courier/generate/pickup",
+                {"shipment_id": [int(sid)]},
+            ), timeout=6)
+            if 200 <= response.status_code < 300 and str(response.json().get("pickup_status")) == "1":
+                outcome = "scheduled"
+    except Exception:
+        LOGGER.warning("shiprocket_pickup_unconfirmed order_id=%s", order_id)
+    LOGGER.info("shiprocket_pickup order_id=%s outcome=%s", order_id, outcome)
+    try:
+        OrderOperationsStore.record_timeline_event(
+            order_id, "shiprocket_pickup_" + outcome, operator=actor,
+            details={"awb": awb, "shipment_id": sid},
+        )
+    except Exception:
+        LOGGER.warning("shiprocket_pickup_timeline_failed order_id=%s", order_id)
+    return outcome
+
+
 async def shiprocket_book_shipment(
     order_id: str, payload: BookingPayload, db: Session, operator: str = "Mumchies OS",
     *, background_tasks: BackgroundTasks | None = None, response: Response | None = None,
@@ -1714,6 +1750,9 @@ async def shiprocket_book_shipment(
         if background_tasks is not None:
             background_tasks.add_task(_run_post_booking_work, order_id, order.order_number, order.shopify_graphql_id, "shiprocket", actor)
         booking_finished(db, order_id, state="succeeded")
+        pickup = await _request_new_shiprocket_pickup(service, result, canonical, order_id, actor)
+        if pickup:
+            result = {**result, "pickup_outcome": pickup}
         return _finish_booking_response(order_id, "shiprocket", result, canonical, stages, request_started, response)
     except HTTPException as error:
         if reservation is not None:

@@ -879,7 +879,9 @@ function App() {
       if (generation !== drawerGenerationRef.current || selectedOrderId !== orderId) return
       applyConfirmedBooking(orderId, result.shipment ?? null)
       setCourierError('')
-      setNotice(result.existing ? 'Existing shipment loaded' : 'Shipment booked')
+      setNotice(result.pickup_outcome === 'scheduled' ? 'Shipment booked · Shiprocket pickup scheduled'
+        : result.pickup_outcome === 'unconfirmed' ? 'Shipment booked · Check pickup in Shiprocket before scheduling manually'
+        : result.existing ? 'Existing shipment loaded' : 'Shipment booked')
       const successRendered = performance.now()
       console.info('book_shipment_frontend_timing', { orderId, request_and_confirmation_ms: responseReceived - clickStarted, post_response_ms: successRendered - responseReceived, total_ms: successRendered - clickStarted })
       void getOrderOperations(orderId).then(reopened => {
@@ -1179,6 +1181,7 @@ function App() {
           status={status}
           callLog={callLog}
           addressConfirmationComments={operations?.address_confirmation_comments || []}
+          pickupEvents={operations?.timeline_events}
           timelineEvents={[
             { action: 'Order Created', timestamp: selectedOrder.createdAt, operator: null },
             ...callLog.map(event => ({ action: `COD call: ${event.result}`, timestamp: event.timestamp, operator: event.operator })),
@@ -1354,6 +1357,7 @@ const OrderDrawer = memo(function OrderDrawer({
   status,
   callLog,
   addressConfirmationComments,
+  pickupEvents,
   timelineEvents,
   callResult,
   callComment,
@@ -1403,6 +1407,7 @@ const OrderDrawer = memo(function OrderDrawer({
   status: string
   callLog: OrderOperations['call_logs']
   addressConfirmationComments: OrderOperations['address_confirmation_comments']
+  pickupEvents?: OrderOperations["timeline_events"]
   timelineEvents: { action: string; timestamp: string; operator: string | null }[]
   callResult: CallResult
   callComment: string
@@ -1497,6 +1502,9 @@ const OrderDrawer = memo(function OrderDrawer({
   const hasVerifiedAddress = order.addressVerified
   const isPrepaid = order.payment === 'Prepaid'
   const shipment = order.shipment
+  const pickupEvent = shipment?.provider === 'shiprocket' && shipment.awb
+    ? pickupEvents?.find(event => event.details?.awb === shipment?.awb && ['shiprocket_pickup_scheduled', 'shiprocket_pickup_unconfirmed'].includes(event.action))
+    : undefined
   const shipmentLink = trackingLink(shipment?.provider, shipment?.awb, shipment?.tracking_url,
     shipment?.shopify_tracking_number === shipment?.awb ? shipment?.shopify_tracking_url : null)
   const externalLink = trackingLink(order.externalTracking?.provider, order.externalTracking?.awb, order.externalTracking?.trackingUrl)
@@ -1855,6 +1863,9 @@ const OrderDrawer = memo(function OrderDrawer({
                   <p>Booking status: {shipment.booking_status || '—'}</p>
                   <p>Courier: {shipment.courier_name || '—'}</p>
                   <p>AWB: {shipment.awb || '—'}</p>
+                  {pickupEvent && <p className={pickupEvent.action === 'shiprocket_pickup_scheduled' ? '' : 'font-semibold text-amber-800'}>
+                    {pickupEvent.action === 'shiprocket_pickup_scheduled' ? 'Pickup scheduled via Shiprocket' : 'Pickup unconfirmed at booking. Check Shiprocket before scheduling manually.'}
+                  </p>}
                   <p>Shipment ID: {shipment.shipment_id || '—'}</p>
                   <p>Booked at: {shipment.booked_at ? formatDateTime(shipment.booked_at) : '—'}</p>
                   <p>Latest status: {shipment.latest_status || '—'}</p>
