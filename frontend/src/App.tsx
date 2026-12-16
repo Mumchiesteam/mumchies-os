@@ -1332,6 +1332,27 @@ type PriorShipment = { number: string; courier: string; status: string; date: st
 
 const dayCount = (days: number) => `${days} ${days === 1 ? "day" : "days"}`
 
+function CourierAdvice({ payload }: { payload: string }) {
+  const [line, setLine] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 3000)
+    void apiFetch(`${apiBase}/api/v1/courier-advice`, {
+      method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: payload,
+    }).then(async response => {
+      if (!response.ok) return
+      const result = await response.json()
+      const { choices, payment } = JSON.parse(payload)
+      if (!result || controller.signal.aborted || !choices.includes(result.choice)) return
+      const [provider, name] = result.choice.split('/')
+      const label = provider === 'shiprocket' ? name + ' via Shiprocket' : provider === 'shadowfax' ? 'Shadowfax Direct' : 'Delhivery Direct'
+      setLine(`Recommended · ${label} · ${result.delivered}/${result.count} ${payment === 'cod' ? 'COD' : 'prepaid'} delivered in this ${result.scope}`)
+    }).catch(() => {}).finally(() => window.clearTimeout(timer))
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [payload])
+  return line ? <p className="truncate text-xs font-medium text-emerald-700">{line}</p> : null
+}
+
 function PriorShipments({ orderId }: { orderId: string }) {
   const [rows, setRows] = useState<PriorShipment[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -1800,6 +1821,16 @@ const OrderDrawer = memo(function OrderDrawer({
               {courierSession?.phase === 'refreshing' && <p className="inline-flex items-center gap-2 text-xs text-slate-500"><span className="h-3 w-3 animate-spin rounded-full border border-slate-300 border-t-slate-600" />Updating courier options</p>}
               {courierOptions.length > 0 && (
                 <div className="space-y-1.5">
+                  {canCheckCouriers && quoteGate.enabled && activeQuoteSession?.phase === 'ready' && (() => {
+                    const payment = order.paymentType === 'prepaid' ? 'prepaid' : 'cod'
+                    const choices = courierOptions.filter(q => q.booking_supported && (payment === 'cod' ? q.cod_supported : q.prepaid_supported))
+                      .map(q => q.provider + '/' + (q.provider === 'shiprocket' ? q.courier_name.trim().toLowerCase().replace(/\s+/g, ' ') : q.provider))
+                    const unique = [...new Set(choices)]
+                    if (unique.length < 2) return null
+                    const payload = JSON.stringify({ choices: unique, id: order.internalId, customer: order.customerId,
+                      pin: addressDraft.pincode, city: addressDraft.city, state: addressDraft.state, payment })
+                    return <CourierAdvice key={payload} payload={payload} />
+                  })()}
                   {courierOptions.map(option => {
                     const optionSelectionKey = courierSelectionKey(option)
                     const selected = optionSelectionKey === selectedCourierKey
