@@ -60,7 +60,59 @@ def print_ready_pdf(source: bytes) -> bytes:
     return output.getvalue()
 
 
-def shadowfax_print_ready_pdf(source: bytes) -> bytes:
+def _packing_strip(products):
+    """Reserve space outside the carrier artwork. Keep pack size separate from ordered units."""
+    if products is None:
+        return 0, None
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    rows = []
+    for item in products:
+        title = " ".join(str(item.get("product_name") or "").split())
+        qty = item.get("quantity")
+        if not title or not isinstance(qty, int) or qty <= 0:
+            rows = []
+            break
+        rows.append((title, str(qty)))
+    if not rows:
+        rows = [("Check order in OS - item details unavailable", "-")]
+    if len(rows) > 9:
+        rows = rows[:8] + [("More items - check full order in OS", "-")]
+    step = 10 if len(rows) <= 5 else 8
+    height = 22 + step * len(rows)
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=(288, 432))
+    pdf.setFont("Helvetica-Bold", 8)
+    pdf.drawString(10, height - 10, "PRODUCT")
+    pdf.drawRightString(278, height - 10, "QTY")
+    pdf.line(9, height - 12, 279, height - 12)
+    for idx, (title, qty) in enumerate(rows):
+        y = height - 11 - step * (idx + 1)
+        size = min(step - 1, 239 / max(1, stringWidth(title, "Helvetica", 1)))
+        if size < 7:
+            # Preserve identifying variants at the end of long product titles.
+            start, end = title[:35], title[-24:]
+            while start and stringWidth(start + " ... " + end, "Helvetica", 7) > 239:
+                start = start[:-1]
+            title, size = start + " ... " + end, 7
+        pdf.setFont("Helvetica", size)
+        pdf.drawString(10, y, title)
+        pdf.setFont("Helvetica-Bold", step)
+        pdf.drawRightString(278, y, qty)
+    pdf.save()
+    return height, PdfReader(BytesIO(buf.getvalue())).pages[0]
+
+
+def _shipment_products(shipment):
+    from app.models.order_read_model import OrderReadModel
+    from sqlalchemy.orm import object_session
+    db = object_session(shipment) if hasattr(shipment, "_sa_instance_state") else None
+    if db is None:
+        return None
+    order = db.get(OrderReadModel, shipment.order_id)
+    return (order.products or []) if order else []
+
+
+def shadowfax_print_ready_pdf(source: bytes, products=None) -> bytes:
     """Use Shadowfax's first 4x6 page and omit its following declaration page."""
     try:
         page = PdfReader(BytesIO(source)).pages[0]
@@ -76,12 +128,15 @@ def shadowfax_print_ready_pdf(source: bytes) -> bytes:
         width, height = _dimensions(box)
         if min(width, height) <= 0:
             raise LabelPrintError("Invalid Shadowfax label dimensions.")
-        scale = min(288 / width, 432 / height)
+        strip, overlay = _packing_strip(products)
+        scale = min(288 / width, (432 - strip) / height)
         transform = (Transformation().translate(-float(box.left), -float(box.bottom))
-                     .scale(scale).translate((288 - width * scale) / 2, (432 - height * scale) / 2))
+                     .scale(scale).translate((288 - width * scale) / 2, (432 + strip - height * scale) / 2))
         writer = PdfWriter()
         target = writer.add_blank_page(width=288, height=432)
         target.merge_transformed_page(page, transform)
+        if overlay is not None:
+            target.merge_page(overlay)
         output = BytesIO()
         writer.write(output)
         return output.getvalue()
@@ -145,8 +200,11 @@ class LabelService:
             })
         except ProviderError as error:
             raise LabelPrintError(str(error)) from error
+        if shipment.provider == "shadowfax":
+            source = result.content if result.format == LabelFormat.PDF else image_label_to_pdf(result.content, result.format)
+            return shadowfax_print_ready_pdf(source, _shipment_products(shipment))
         if result.format == LabelFormat.PDF:
-            return shadowfax_print_ready_pdf(result.content) if shipment.provider == "shadowfax" else print_ready_pdf(result.content)
+            return print_ready_pdf(result.content)
         return image_label_to_pdf(result.content, result.format)
 
 
