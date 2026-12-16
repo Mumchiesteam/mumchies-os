@@ -270,7 +270,7 @@ class ShadowfaxHTTPTransport:
             raise ProviderError("Shadowfax label generation requires an AWB.", provider="shadowfax", operation="label")
         response = await self._request(
             "POST", self.LABEL_PATH,
-            json={"awb_number": awb, "file_type": "pdf", "include_sku_details": False},
+            json={"awb_number": awb, "file_type": "pdf", "include_sku_details": True},
         )
         if response.status_code >= 400:
             self._json(response, "label")

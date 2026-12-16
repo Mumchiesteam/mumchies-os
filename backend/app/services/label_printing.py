@@ -128,7 +128,15 @@ def shadowfax_print_ready_pdf(source: bytes, products=None) -> bytes:
         width, height = _dimensions(box)
         if min(width, height) <= 0:
             raise LabelPrintError("Invalid Shadowfax label dimensions.")
-        strip, overlay = _packing_strip(products)
+        # Prefer the native SKU table. A raster or unreadable label cannot
+        # reliably be classified as missing it, so preserve that page intact.
+        try:
+            text = "".join((page.extract_text() or "").lower().split())
+        except Exception:
+            text = ""
+        known_missing = ("coid" in text and "customer" in text
+                         and not any(key in text for key in ("sku", "qty", "quantity", "productname")))
+        strip, overlay = _packing_strip(products if known_missing else None)
         scale = min(288 / width, (432 - strip) / height)
         transform = (Transformation().translate(-float(box.left), -float(box.bottom))
                      .scale(scale).translate((288 - width * scale) / 2, (432 + strip - height * scale) / 2))
