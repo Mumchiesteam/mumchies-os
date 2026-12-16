@@ -984,12 +984,15 @@ async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload,
                 "mode": "Direct", "provider": "shadowfax", "booking_supported": True,
                 "rate_note": f"Shadowfax 360 estimate incl. 18% GST • {shadowfax_rate.zone} • actual courier billing may vary" if shadowfax_rate else "Shadowfax Direct serviceability confirmed; rate unavailable",
             })
-        if isinstance(shadowfax_result, Exception):
-            provider_warnings.append("Shadowfax coverage check failed. Retry courier lookup before ruling it out.")
-        elif shadowfax_result is not None and not shadowfax_result.serviceable:
-            provider_warnings.append(f"Shadowfax API did not confirm customer delivery for {delivery_postcode}. Check the portal before booking elsewhere.")
-        elif settings.shadowfax_direct_booking_enabled and not shadowfax.configured:
-            provider_warnings.append("Shadowfax Direct is missing its API configuration.")
+        # Automatic coverage checks are not operator booking attempts.
+        # Omit unavailable services silently when another quote is available.
+        if not normalized_quotes:
+            if isinstance(shadowfax_result, Exception):
+                provider_warnings.append("Shadowfax coverage check failed. Retry courier lookup.")
+            elif shadowfax_result is not None and not shadowfax_result.serviceable:
+                provider_warnings.append(f"No Shadowfax quote for {delivery_postcode}.")
+            elif settings.shadowfax_direct_booking_enabled and not shadowfax.configured:
+                provider_warnings.append("Shadowfax Direct is missing its API configuration.")
         rate_provider_quotes = len(normalized_quotes)
         if "shiprocket" in provider_failures:
             provider_warnings.append("Shiprocket lookup failed. Available courier results are shown." if rate_provider_quotes else "Shiprocket lookup failed. Retry lookup.")
