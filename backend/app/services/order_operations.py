@@ -38,7 +38,50 @@ class _TimedLock:
         self._lock.release()
 
 
+class _StoredRow(bytes):
+    """Already serialized by the atomic writer, never supplied by callers."""
+
+
+class _OrderEdit(dict):
+    """One changed order plus an immutable source index under the store lock."""
+
+    def items(self):
+        identity, offsets = self.source
+        with OPS_FILE.open("rb") as src:
+            if OrderOperationsStore._identity(os.fstat(src.fileno())) != identity:
+                raise OSError("Operations file changed during edit")
+            for key, (start, size) in offsets.items():
+                if key in self:
+                    yield key, self[key]
+                else:
+                    src.seek(start)
+                    raw = src.read(size)
+                    if len(raw) != size:
+                        raise OSError("Short operations read")
+                    yield key, _StoredRow(raw)
+        for key, value in super().items():
+            if key not in offsets:
+                yield key, value
+
+
 class OrderOperationsStore:
+    @classmethod
+    def _edit(cls, order_id):
+        if cls._index is None or not isinstance(order_id, str):
+            return cls._read_all()
+        identity, offsets = cls._index
+        with OPS_FILE.open("rb") as src:
+            if cls._identity(os.fstat(src.fileno())) != identity:
+                cls._index = None
+                return cls._read_all()
+            edit = _OrderEdit()
+            edit.source = cls._index
+            if order_id in offsets:
+                start, size = offsets[order_id]
+                src.seek(start)
+                edit[order_id] = json.loads(src.read(size))
+            return edit
+
     _lock = _TimedLock()
     _default_record = {
         "call_logs": [],
@@ -100,7 +143,7 @@ class OrderOperationsStore:
                         handle.write(b",")
                     handle.write(json.dumps(key, ensure_ascii=False).encode("utf-8"))
                     handle.write(b":")
-                    row = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    row = value if isinstance(value, _StoredRow) else json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                     offsets[key] = (handle.tell(), len(row))
                     handle.write(row)
                 handle.write(b"}")
@@ -111,7 +154,7 @@ class OrderOperationsStore:
                 cls._index = (identity, offsets)
             finally:
                 Path(handle.name).unlink(missing_ok=True)
-        LOGGER.info("order_operations_write duration_ms=%.2f records=%d file_bytes=%d rss_mb=%s", (time.perf_counter() - started) * 1000, len(payload), OPS_FILE.stat().st_size, rss_mb())
+        LOGGER.info("order_operations_write duration_ms=%.2f records=%d file_bytes=%d rss_mb=%s", (time.perf_counter() - started) * 1000, len(offsets), OPS_FILE.stat().st_size, rss_mb())
 
     # Never persist a separate index. After restart or external replacement,
     # use the original full reader until the next successful atomic write.
@@ -152,7 +195,7 @@ class OrderOperationsStore:
     def update_shadowfax_direct_test(cls, order_id: str, **fields: Any) -> dict[str, Any]:
         """Persist sanitized diagnostics for the temporary order-324541 test."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             state = record.get("shadowfax_direct_test") or {}
             state.update(fields)
@@ -165,7 +208,7 @@ class OrderOperationsStore:
     def reset_legacy_shadowfax_direct_test(cls, order_id: str) -> None:
         """Remove only the temporary legacy guard/diagnostics for order 324541."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["timeline_events"] = [
                 event for event in record.get("timeline_events", [])
@@ -178,7 +221,7 @@ class OrderOperationsStore:
     @classmethod
     def save_address(cls, order_id: str, address: dict[str, Any], courier_sync_status: str | None = None, courier_sync_error: str | None = None, operator: str | None = None) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["corrected_address"] = address
             record["selected_courier"] = record.get("selected_courier")
@@ -201,7 +244,7 @@ class OrderOperationsStore:
     ) -> dict[str, Any]:
         """Atomically save a same-order address; stale writers never modify the record."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             current_revision = int(record.get("address_revision") or 0)
             if expected_revision != current_revision:
@@ -240,7 +283,7 @@ class OrderOperationsStore:
     @classmethod
     def append_address_confirmation(cls, order_id: str, comment: str, operator: str, timestamp: str) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             entry = {"comment": comment, "operator": operator, "timestamp": timestamp}
             record["address_confirmation_comments"] = [entry, *record.get("address_confirmation_comments", [])]
@@ -252,7 +295,7 @@ class OrderOperationsStore:
     @classmethod
     def record_timeline_event(cls, order_id: str, action: str, *, operator: str | None = None, details: dict[str, Any] | None = None, timestamp: str | None = None) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             occurred_at = timestamp or datetime.now(timezone.utc).isoformat()
             record.setdefault("timeline_events", []).append({"action": action, "timestamp": occurred_at, "operator": operator, "details": details or {}})
@@ -263,7 +306,7 @@ class OrderOperationsStore:
     @classmethod
     def save_cancellation(cls, order_id: str, result: dict[str, Any], operator: str, timestamp: str) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["cancellation"] = {**result, "operator": operator, "timestamp": timestamp}
             confirmed = str((result.get("shiprocket") or {}).get("status") or "").casefold() in {"confirmed", "already_cancelled"}
@@ -282,7 +325,7 @@ class OrderOperationsStore:
     @classmethod
     def append_call_log(cls, order_id: str, entry: dict[str, Any]) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             prior_logs = record.get("call_logs", [])
             prior_result = str(prior_logs[0].get("result") or "") if prior_logs and isinstance(prior_logs[0], dict) else ""
@@ -298,7 +341,7 @@ class OrderOperationsStore:
     @classmethod
     def verify_address(cls, order_id: str, operator: str, snapshot: dict[str, Any], verified_at: str) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["address_verified"] = True
             record["address_verified_at"] = verified_at
@@ -312,7 +355,7 @@ class OrderOperationsStore:
     @classmethod
     def save_package_details(cls, order_id: str, package_details: dict[str, Any]) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["package_details"] = package_details
             cls._record_action(record, "package_details_saved")
@@ -324,7 +367,7 @@ class OrderOperationsStore:
     def save_package_details_with_timeline(cls, order_id: str, package_details: dict[str, Any], operator: str) -> dict[str, Any]:
         """Persist package state and its audit entry in one locked file write."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             occurred_at = datetime.now(timezone.utc).isoformat()
             revision = int(record.get("package_revision") or 0) + 1
@@ -344,7 +387,7 @@ class OrderOperationsStore:
     def prepare_courier_lookup(cls, order_id: str, package_details: dict[str, Any], operator: str) -> dict[str, Any]:
         """Persist the package and invalidate the prior quote in one locked file write."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             occurred_at = datetime.now(timezone.utc).isoformat()
             revision = int(record.get("package_revision") or 0) + 1
@@ -365,7 +408,7 @@ class OrderOperationsStore:
     @classmethod
     def save_selected_courier(cls, order_id: str, selected_courier: dict[str, Any] | None) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["selected_courier"] = selected_courier
             cls._record_action(record, "courier_selected")
@@ -377,7 +420,7 @@ class OrderOperationsStore:
     def save_courier_selection(cls, order_id: str, package_details: dict[str, Any], selected_courier: dict[str, Any], operator: str) -> dict[str, Any]:
         """Persist an explicit package/courier choice atomically in one file write."""
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             occurred_at = datetime.now(timezone.utc).isoformat()
             revision = int(record.get("package_revision") or 0) + 1
@@ -402,7 +445,7 @@ class OrderOperationsStore:
     @classmethod
     def save_address_sync_results(cls, order_id: str, results: dict[str, Any]) -> dict[str, Any]:
         with cls._lock:
-            data = cls._read_all()
+            data = cls._edit(order_id)
             record = data.get(order_id, deepcopy(cls._default_record))
             record["address_sync_results"] = results
             data[order_id] = record
