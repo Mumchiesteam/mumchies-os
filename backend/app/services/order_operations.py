@@ -67,7 +67,7 @@ class _OrderEdit(dict):
 class OrderOperationsStore:
     @classmethod
     def _edit(cls, order_id):
-        if cls._index is None or not isinstance(order_id, str):
+        if cls._index is None or not isinstance(order_id, str) or not OPS_FILE.exists():
             return cls._read_all()
         identity, offsets = cls._index
         with OPS_FILE.open("rb") as src:
