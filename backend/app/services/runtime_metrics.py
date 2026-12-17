@@ -83,13 +83,37 @@ async def background_job(name: str, *, heavy: bool = False) -> AsyncIterator[Non
         LOGGER.info("background_job_completed name=%s rss_mb_before=%s rss_mb_after=%s active_jobs=%s", name, before, after, active_background_jobs())
 
 
+def _release_unused_memory() -> None:
+    """Release unreachable cycles and free libc pages without clearing live data."""
+    import gc
+    import ctypes
+    before = rss_mb()
+    collected = gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL(None).malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+    LOGGER.warning("memory_pressure rss_before_mb=%s rss_after_mb=%s collected=%d active_jobs=%s",
+                   before, rss_mb(), collected, active_background_jobs())
+
+
 async def event_loop_watchdog(interval_seconds: float = 0.5, warn_after_seconds: float = 1.0) -> None:
     loop = asyncio.get_running_loop()
     expected = loop.time() + interval_seconds
+    next_check = next_release = 0.0
     while True:
         await asyncio.sleep(interval_seconds)
         now = loop.time()
         lag = max(0.0, now - expected)
         if lag >= warn_after_seconds:
             LOGGER.warning("event_loop_lag lag_ms=%.2f rss_mb=%s active_jobs=%s", lag * 1000, rss_mb(), active_background_jobs())
-        expected = now + interval_seconds
+        if now >= next_check:
+            next_check = now + 3
+            if now >= next_release and (rss_mb() or 0) >= 340:
+                next_release = now + 60
+                try:
+                    await asyncio.to_thread(_release_unused_memory)
+                except Exception:
+                    LOGGER.exception("Memory reclamation unavailable")
+        expected = loop.time() + interval_seconds
