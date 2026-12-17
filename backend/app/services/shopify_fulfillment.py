@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy.orm import Session
@@ -104,6 +105,10 @@ class ShopifyFulfillmentSynchronizer:
             else str(shipment.courier_name or shipment.selected_courier_name or shipment.provider or "Courier")
         )
         tracking_url = shipment.tracking_url
+        is_shiprocket = str(shipment.provider or "").strip().lower() == "shiprocket"
+        if is_shiprocket and not (tracking_url or "").strip():
+            # Courier metadata can arrive after booking. Use the customer URL from the first sync.
+            tracking_url = "https://mumchies-foods.shiprocket.co/tracking/" + quote(awb, safe="")
         if tracking_url and tracking_url.startswith("https://www.delhivery.com/track/package/"):
             tracking_url = tracking_url.replace("/track/package/", "/track-v2/package/", 1)
         upsert_shipment(db, order_id,
@@ -130,6 +135,25 @@ class ShopifyFulfillmentSynchronizer:
             fulfillments = [value for value in (context.get("fulfillments") or []) if isinstance(value, dict)]
             for fulfillment in fulfillments:
                 if any(str(value.get("number") or "") == awb for value in self._tracking_values(fulfillment)):
+                    entries = self._tracking_values(fulfillment)
+                    if is_shiprocket and not any(
+                        item.get("url") for item in entries if str(item.get("number")) == awb
+                    ):
+                        if (len(entries) != 1 or not fulfillment.get("id")
+                                or fulfillment.get("status") != "SUCCESS"):
+                            raise ShopifyFulfillmentSyncError("Cannot safely repair tracking on this fulfillment.")
+                        repaired = await self._update_tracking(
+                            str(fulfillment["id"]), awb=awb,
+                            courier=str(entries[0].get("company") or courier)
+                            if courier.lower() == "shiprocket" else courier,
+                            tracking_url=tracking_url, notify_customer=False,
+                        )
+                        if not any(item.get("number") == awb and item.get("url")
+                                   for item in self._tracking_values(repaired)):
+                            raise ShopifyFulfillmentSyncError("Shopify did not confirm the tracking link.")
+                    elif is_shiprocket:
+                        tracking_url = next(item["url"] for item in entries
+                                            if str(item.get("number")) == awb and item.get("url"))
                     updated = upsert_shipment(db, order_id,
                         shopify_fulfillment_id=str(fulfillment.get("id")),
                         shopify_fulfillment_status=str(fulfillment.get("status") or context.get("displayFulfillmentStatus") or "SUCCESS"),
