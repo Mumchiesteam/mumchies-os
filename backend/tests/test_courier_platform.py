@@ -78,7 +78,7 @@ async def test_shadowfax_booking_payload_uses_shopify_package_operator_and_wareh
     )
     assert payload["order_type"] == "warehouse"
     assert payload["order_details"] == {
-        "client_order_id": "323999", "client_name": "Mumchies Foods", "actual_weight": 500, "volumetric_weight": 600,
+        "client_order_id": "323999", "client_name": "Mumchies Foods", "actual_weight": 0.5, "volumetric_weight": 0.6,
         "product_value": 500.0, "payment_mode": "COD", "cod_amount": 500.0,
         "total_amount": 500.0, "order_service": "regular",
     }
@@ -130,8 +130,8 @@ async def test_shadowfax_324541_contract_values_and_units(monkeypatch):
     )
     payload = await _build_provider_booking_request(order, {}, PackageDetailsPayload(weight_kg=.95, length_cm=5, breadth_cm=5, height_cm=5))
     assert payload["order_details"] == {
-        "client_order_id": "324541", "client_name": "Mumchies Foods", "actual_weight": 950,
-        "volumetric_weight": 25, "product_value": 508.0, "payment_mode": "COD",
+        "client_order_id": "324541", "client_name": "Mumchies Foods", "actual_weight": 0.95,
+        "volumetric_weight": 0.025, "product_value": 508.0, "payment_mode": "COD",
         "cod_amount": 508.0, "total_amount": 508.0, "order_service": "regular",
     }
     assert payload["customer_details"]["name"] == "Customer"
