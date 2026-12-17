@@ -421,7 +421,8 @@ def _assert_booking_payload(context: BookingContext, provider: str, payload: dic
         checks = {"client_order_id": context.order_number, "pincode": int(str(context.address.get("pincode") or "0")),
                   "customer_name": expected_name, "phone": expected_phone, "address": context.address.get("address_line1") or context.address.get("address"),
                   "city": context.address.get("city"), "state": context.address.get("state"), "products": expected_shadowfax_products,
-                  "total_amount": float(context.order.order_total), "actual_weight": max(round(context.package.weight_kg * 1000), 1)}
+                  "total_amount": float(context.order.order_total), "actual_weight": context.package.weight_kg,
+                  "volumetric_weight": context.package.length_cm * context.package.breadth_cm * context.package.height_cm / 5000}
     for field, expected in checks.items():
         if payload.get(field) != expected:
             failures.append(field)
@@ -667,8 +668,8 @@ async def _build_provider_booking_request(
         "order_details": {
             "client_order_id": order.order_number,
             "client_name": "Mumchies Foods",
-            "actual_weight": max(round(package.weight_kg * 1000), 1),
-            "volumetric_weight": max(round((package.length_cm * package.breadth_cm * package.height_cm) / 5000 * 1000), 1),
+            "actual_weight": package.weight_kg,  # Shadowfax forward API uses kg for both fields
+            "volumetric_weight": package.length_cm * package.breadth_cm * package.height_cm / 5000,
             "product_value": product_value,
             "payment_mode": payment_mode,
             "cod_amount": float(order.cod_collectable_amount) if payment_mode == "COD" else 0,
