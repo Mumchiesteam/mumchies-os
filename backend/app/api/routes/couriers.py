@@ -265,6 +265,15 @@ async def _sync_shopify_after_booking(db: Session, order: ShopifyOrder) -> dict[
         return shipment_snapshot(get_shipment(db, order.order_id))
 
 
+async def _cleanup_after_shadowfax_booking(order_id: str, order_number: str, actor: str) -> None:
+    # A cleanup audit-store failure must never prevent the queued Shopify sync.
+    try:
+        result = await _cleanup_unused_shiprocket_order(order_id, order_number, actor)
+        LOGGER.info("shadowfax_shiprocket_cleanup order_id=%s status=%s", order_id, result.get("status"))
+    except Exception:
+        LOGGER.exception("shadowfax_shiprocket_cleanup_failed order_id=%s", order_id)
+
+
 async def _run_post_booking_work(
     order_id: str, order_number: str, order_gid: str | None,
     provider: str, operator: str,
@@ -1690,6 +1699,8 @@ async def shiprocket_book_shipment(
             upsert_shipment(db, order_id, shopify_fulfillment_sync_status="pending", shopify_fulfillment_sync_error=None)
             canonical = shipment_snapshot(get_shipment(db, order_id))
             if background_tasks is not None:
+                if canonical and canonical.get("provider") == "shadowfax" and canonical.get("booking_status") == "booked" and canonical.get("awb"):
+                    background_tasks.add_task(_cleanup_after_shadowfax_booking, order_id, order.order_number, actor)
                 background_tasks.add_task(_run_post_booking_work, order_id, order.order_number, order.shopify_graphql_id, "shadowfax", actor)
             booking_finished(db, order_id, state="succeeded")
             return _finish_booking_response(order_id, "shadowfax", result, canonical, stages, request_started, response)
