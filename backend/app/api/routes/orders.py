@@ -15,7 +15,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, func
+from anyio import to_thread
 
 from app.db.session import SessionLocal, get_db
 from app.core.config import settings
@@ -192,24 +193,26 @@ async def _load_orders(db: Session, *, force_refresh: bool = False) -> list[Shop
         started = time.perf_counter()
         orders = await ShopifyService().get_latest_orders(force_refresh=force_refresh)
         shopify_ms = (time.perf_counter() - started) * 1000
-        cache_started = time.perf_counter()
-        cache_orders(db, orders)
-        cache_ms = (time.perf_counter() - cache_started) * 1000
-        merge_started = time.perf_counter()
-        operations_map = OrderOperationsStore.all()
-        shipments = get_shipments_by_order_id(db, [order.order_id for order in orders])
-        merged_orders: list[ShopifyOrder] = []
-        for order in orders:
-            shipment = shipments.get(order.order_id)
-            local_snapshot = shipment_snapshot(shipment) if shipment else None
-            operations = {**operations_map.get(order.order_id, {}), "shipment": merge_shopify_fulfillment_evidence(local_snapshot, order.external_tracking)}
-            merged_orders.append(_merged_operational_state(order, operations))
-        logging.getLogger(__name__).info(
-            "orders_load total_ms=%.2f shopify_ms=%.2f cache_orders_ms=%.2f merge_ms=%.2f orders=%d",
-            (time.perf_counter() - started) * 1000, shopify_ms, cache_ms,
-            (time.perf_counter() - merge_started) * 1000, len(orders),
-        )
-        return merged_orders
+        def merge_orders():
+            cache_started = time.perf_counter()
+            cache_orders(db, orders)
+            cache_ms = (time.perf_counter() - cache_started) * 1000
+            merge_started = time.perf_counter()
+            operations_map = OrderOperationsStore.all()
+            shipments = get_shipments_by_order_id(db, [order.order_id for order in orders])
+            merged_orders: list[ShopifyOrder] = []
+            for order in orders:
+                shipment = shipments.get(order.order_id)
+                local_snapshot = shipment_snapshot(shipment) if shipment else None
+                operations = {**operations_map.get(order.order_id, {}), "shipment": merge_shopify_fulfillment_evidence(local_snapshot, order.external_tracking)}
+                merged_orders.append(_merged_operational_state(order, operations))
+            logging.getLogger(__name__).info(
+                "orders_load total_ms=%.2f shopify_ms=%.2f cache_orders_ms=%.2f merge_ms=%.2f orders=%d",
+                (time.perf_counter() - started) * 1000, shopify_ms, cache_ms,
+                (time.perf_counter() - merge_started) * 1000, len(orders),
+            )
+            return merged_orders
+        return await to_thread.run_sync(merge_orders)
     except ShopifyConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except httpx.HTTPStatusError as error:
@@ -417,13 +420,24 @@ def _full_counts(orders: list[ShopifyOrder], now: datetime, db: Session) -> dict
     high_risk = [order for order in orders if "high" in " ".join(order.tags).casefold() and not _is_inactive(order)]
     repeat = [order for order in orders if order.is_repeat_customer]
     from app.models.shiprocket import ShiprocketShipment
-    shipments = db.scalars(select(ShiprocketShipment).where(ShiprocketShipment.booking_status == "booked", ShiprocketShipment.awb.is_not(None))).all() if hasattr(db, "scalars") else []
-    ready = [value for value in shipments if (value.dispatch_status or "ready_to_ship") == "ready_to_ship"]
-    manifested = [value for value in shipments if value.dispatch_status == "manifested"]
+    ready = manifested = 0
+    if hasattr(db, "execute"):
+        status = ShiprocketShipment.dispatch_status
+        counts = db.execute(
+            select(status, func.count()).where(
+                ShiprocketShipment.booking_status == "booked",
+                ShiprocketShipment.awb.is_not(None),
+            ).group_by(status)
+        )
+        for state, count in counts:
+            if (state or "ready_to_ship") == "ready_to_ship":
+                ready += count
+            elif state == "manifested":
+                manifested += count
     return {
         "operations": len(queues["operations"]), "fresh": len(fresh), "previous": len(previous),
         "follow_up": len(follow_up), "on_hold": len(on_hold), "previous_today": len(previous_today), "previous_days": len(previous) - len(previous_today), "all": len(orders),
-        "ready_to_ship": len(ready), "manifested": len(manifested), "new_orders": len(fresh),
+        "ready_to_ship": ready, "manifested": manifested, "new_orders": len(fresh),
         "cod": len(cod), "prepaid": len(prepaid), "high_risk": len(high_risk), "repeat_customers": len(repeat),
         "cod_collectable": sum(float(order.cod_collectable_amount) for order in cod),
         "prepaid_value": sum(float(order.order_total) for order in prepaid),
@@ -449,6 +463,9 @@ def _matches_queue(order: ShopifyOrder, queue: str, now: datetime, pending_view:
         printed = shipment.get("label_last_printed_at")
         return shipment.get("label_print_status") == "printed" and bool(printed) and datetime.fromisoformat(str(printed).replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Kolkata")).date() == now.astimezone(ZoneInfo("Asia/Kolkata")).date()
     return True
+
+
+_page_lock = asyncio.Lock()
 
 
 @router.get("", response_model=OrdersPage)
@@ -480,45 +497,49 @@ async def list_orders(
         raise HTTPException(status_code=422, detail="Unknown previous-pending view.")
     request_started = time.perf_counter()
     shopify_started = time.perf_counter()
-    orders = await _load_orders(db)
-    shopify_ms = (time.perf_counter() - shopify_started) * 1000
-    now = datetime.now(timezone.utc)
-    allowed_engage_filters = {"all", "pending", "successful", "cancelled", "disabled", "unknown"}
-    if any(value not in allowed_engage_filters for value in (order_confirmation, address_verification, cod_to_prepaid)):
-        raise HTTPException(status_code=422, detail="Unknown Engage filter.")
-    base_filtered = _base_filtered_orders(orders, search, payment, risk, order_confirmation, address_verification, cod_to_prepaid)
-    counts = _full_counts(base_filtered, now, db)
-    effective_queue = "all" if search.strip() else queue
-    filtered = [order for order in base_filtered if _matches_queue(order, effective_queue, now, pending_view)]
-    if attempt != "all" and pending_view == "follow_up":
-        filtered = [order for order in filtered if _call_outcome_requires_follow_up(order) and (order.call_attempt_count >= 4 if attempt == "4_plus" else order.call_attempt_count == int(attempt))]
-    reverse = sort not in {"oldest", "value_asc"}
-    def sort_orders(values: list[ShopifyOrder]) -> None:
-        if sort in {"value_asc", "value_desc"}:
-            values.sort(key=lambda value: float(value.total_amount), reverse=reverse)
-        elif sort in {"cod_first", "prepaid_first"}:
-            preferred = "prepaid" if sort == "prepaid_first" else "cod"
-            values.sort(key=lambda value: (value.payment_type != preferred and not (preferred == "cod" and value.payment_type == "partial_cod"), -datetime.fromisoformat(value.created_date.replace("Z", "+00:00")).timestamp()))
-        else:
-            values.sort(key=lambda value: datetime.fromisoformat(value.created_date.replace("Z", "+00:00")), reverse=reverse)
-    if effective_queue == "previous":
-        today = [order for order in filtered if _previous_pending_section(order, now) == "today"]
-        previous_days = [order for order in filtered if _previous_pending_section(order, now) == "previous_days"]
-        today.sort(key=lambda value: datetime.fromisoformat(str(value.previous_pending_entered_at).replace("Z", "+00:00")), reverse=True)
-        sort_orders(previous_days)
-        filtered = today + previous_days
-    else:
-        sort_orders(filtered)
-    total = len(filtered)
-    total_pages = max(1, (total + page_size - 1) // page_size)
-    effective_page = min(page, total_pages)
-    start = (effective_page - 1) * page_size
-    logging.getLogger(__name__).info(
-        "orders_list total_ms=%.2f shopify_context_ms=%.2f filter_merge_ms=%.2f orders_processed=%d",
-        (time.perf_counter() - request_started) * 1000, shopify_ms,
-        (time.perf_counter() - request_started) * 1000 - shopify_ms, len(orders),
-    )
-    return OrdersPage(items=filtered[start:start + page_size], page=effective_page, page_size=page_size, total=total, total_pages=total_pages, counts=counts)
+    # Serialize concurrent page materialization to cap peak memory on the API instance.
+    async with _page_lock:
+        orders = await _load_orders(db)
+        shopify_ms = (time.perf_counter() - shopify_started) * 1000
+        def build_page():
+            now = datetime.now(timezone.utc)
+            allowed_engage_filters = {"all", "pending", "successful", "cancelled", "disabled", "unknown"}
+            if any(value not in allowed_engage_filters for value in (order_confirmation, address_verification, cod_to_prepaid)):
+                raise HTTPException(status_code=422, detail="Unknown Engage filter.")
+            base_filtered = _base_filtered_orders(orders, search, payment, risk, order_confirmation, address_verification, cod_to_prepaid)
+            counts = _full_counts(base_filtered, now, db)
+            effective_queue = "all" if search.strip() else queue
+            filtered = [order for order in base_filtered if _matches_queue(order, effective_queue, now, pending_view)]
+            if attempt != "all" and pending_view == "follow_up":
+                filtered = [order for order in filtered if _call_outcome_requires_follow_up(order) and (order.call_attempt_count >= 4 if attempt == "4_plus" else order.call_attempt_count == int(attempt))]
+            reverse = sort not in {"oldest", "value_asc"}
+            def sort_orders(values: list[ShopifyOrder]) -> None:
+                if sort in {"value_asc", "value_desc"}:
+                    values.sort(key=lambda value: float(value.total_amount), reverse=reverse)
+                elif sort in {"cod_first", "prepaid_first"}:
+                    preferred = "prepaid" if sort == "prepaid_first" else "cod"
+                    values.sort(key=lambda value: (value.payment_type != preferred and not (preferred == "cod" and value.payment_type == "partial_cod"), -datetime.fromisoformat(value.created_date.replace("Z", "+00:00")).timestamp()))
+                else:
+                    values.sort(key=lambda value: datetime.fromisoformat(value.created_date.replace("Z", "+00:00")), reverse=reverse)
+            if effective_queue == "previous":
+                today = [order for order in filtered if _previous_pending_section(order, now) == "today"]
+                previous_days = [order for order in filtered if _previous_pending_section(order, now) == "previous_days"]
+                today.sort(key=lambda value: datetime.fromisoformat(str(value.previous_pending_entered_at).replace("Z", "+00:00")), reverse=True)
+                sort_orders(previous_days)
+                filtered = today + previous_days
+            else:
+                sort_orders(filtered)
+            total = len(filtered)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            effective_page = min(page, total_pages)
+            start = (effective_page - 1) * page_size
+            logging.getLogger(__name__).info(
+                "orders_list total_ms=%.2f shopify_context_ms=%.2f filter_merge_ms=%.2f orders_processed=%d",
+                (time.perf_counter() - request_started) * 1000, shopify_ms,
+                (time.perf_counter() - request_started) * 1000 - shopify_ms, len(orders),
+            )
+            return OrdersPage(items=filtered[start:start + page_size], page=effective_page, page_size=page_size, total=total, total_pages=total_pages, counts=counts)
+        return await to_thread.run_sync(build_page)
 
 
 @router.get("/{order_id}/operations")
