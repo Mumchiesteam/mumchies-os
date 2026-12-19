@@ -41,11 +41,11 @@ def normalize_event_status(value: object) -> str:
     text = str(value or "").strip().casefold().replace("_", " ").replace("-", " ")
     if not text:
         return "unknown"
-    if any(marker in text for marker in ("rto delivered", "returned to seller", "return delivered", "return completed", "rto completed")):
+    if text == "rts d" or any(marker in text for marker in ("rto delivered", "returned to seller", "returned to client", "return delivered", "return completed", "rto completed")):
         return "rto_delivered"
-    if any(marker in text for marker in ("rto in transit", "return in transit", "returning to origin")):
+    if text == "rts in process" or any(marker in text for marker in ("rto in transit", "return in transit", "returning to origin")):
         return "rto_in_transit"
-    if "rto" in text or "return to origin" in text or "return initiated" in text or "return started" in text:
+    if text == "rts" or "rto" in text or "return to origin" in text or "return to seller initiated" in text or "return initiated" in text or "return started" in text:
         return "rto_initiated"
     if "reattempt" in text or "re attempt" in text:
         return "reattempt"
@@ -61,9 +61,9 @@ def normalize_event_status(value: object) -> str:
         return "cancelled"
     if any(marker in text for marker in ("in transit", "dispatched", "bagged", "reached hub", "in scan")):
         return "in_transit"
-    if any(marker in text for marker in ("picked up", "pickup complete", "collected")):
+    if text in {"picked", "received from client warehouse"} or any(marker in text for marker in ("picked up", "pickup complete", "collected")):
         return "picked_up"
-    if "pickup" in text or "scheduled" in text:
+    if text == "ofp" or "pickup" in text or "scheduled" in text:
         return "pickup_scheduled"
     if any(marker in text for marker in ("booked", "manifest", "awb assigned", "ready to ship", "created", "new")):
         return "booked"

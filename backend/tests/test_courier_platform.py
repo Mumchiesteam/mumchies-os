@@ -28,6 +28,7 @@ from app.services.courier_platform.shadowfax_http import (
 )
 from app.services.courier_platform.webhooks import WebhookHandler, process_webhook, webhook_registry
 from app.services.courier_platform.models import TrackingResult
+from app.services.courier_platform.status import normalize_status
 from app.services.label_printing import LabelPrintError, LabelService, confirm_batch, create_batch, image_label_to_pdf, print_ready_pdf, shadowfax_print_ready_pdf
 from app.api.routes.couriers import PackageDetailsPayload, _build_delhivery_payload, _build_provider_booking_request, _build_shiprocket_order_payload, _sync_shopify_after_booking, _validate_shadowfax_booking_request
 from app.schemas.orders import OrderProduct, ShippingAddress, ShopifyOrder
@@ -41,12 +42,13 @@ def exact_pdf(width: int = 288, height: int = 432) -> bytes:
 
 def official_booking_payload() -> dict:
     return {
-        "order_type": "warehouse",
-        "order_details": {"client_order_id": "STAGE-1", "product_value": 500, "payment_mode": "Prepaid", "cod_amount": 0},
+        "order_type": "marketplace",
+        "order_details": {"client_order_id": "STAGE-1", "client_name": "Mumchies Foods", "product_value": 500, "payment_mode": "Prepaid", "cod_amount": 0, "actual_weight": 0.5, "volumetric_weight": 0.6, "order_service": "regular"},
         "customer_details": {"name": "Test", "contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
-        "pickup_details": {"contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
-        "rto_details": {"name": "Test", "contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
-        "product_details": [{"sku_name": "Test item", "price": 500}],
+        "pickup_details": {"pickup_type": "seller", "name": "Test", "contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
+        "rts_details": {"name": "Test", "contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
+        "return_details": {"return_type": "seller", "name": "Test", "contact": "9999999999", "address_line_1": "Test", "city": "Bengaluru", "state": "Karnataka", "pincode": 560077},
+        "product_details": [{"sku_name": "Test item", "price": 500, "additional_details": {"quantity": 1}}],
     }
 
 
@@ -76,7 +78,7 @@ async def test_shadowfax_booking_payload_uses_shopify_package_operator_and_wareh
     payload = await _build_provider_booking_request(
         order, {}, PackageDetailsPayload(weight_kg=0.5, length_cm=20, breadth_cm=15, height_cm=10)
     )
-    assert payload["order_type"] == "warehouse"
+    assert payload["order_type"] == "marketplace"
     assert payload["order_details"] == {
         "client_order_id": "323999", "client_name": "Mumchies Foods", "actual_weight": 0.5, "volumetric_weight": 0.6,
         "product_value": 500.0, "payment_mode": "COD", "cod_amount": 500.0,
@@ -91,10 +93,12 @@ async def test_shadowfax_booking_payload_uses_shopify_package_operator_and_wareh
         "address_line_2": "Industrial Area", "city": "Bengaluru", "state": "Karnataka",
         "pincode": 560077,
     }
-    assert payload["pickup_details"] == expected_warehouse
-    assert payload["rto_details"] == expected_warehouse
+    assert payload["pickup_details"] == {**expected_warehouse, "pickup_type": "seller"}
+    assert payload["rts_details"] == expected_warehouse
+    assert payload["return_details"] == {**expected_warehouse, "return_type": "seller"}
+    assert "rto_details" not in payload
     assert payload["product_details"] == [{"sku_name": "Cookies", "sku_id": "COOKIE-1", "price": 250.0, "additional_details": {"quantity": 2}}]
-    assert "unique_code" not in payload["pickup_details"] and "unique_code" not in payload["rto_details"]
+    assert "unique_code" not in payload["pickup_details"] and "unique_code" not in payload["rts_details"]
 
 
 @pytest.mark.anyio
@@ -135,9 +139,45 @@ async def test_shadowfax_324541_contract_values_and_units(monkeypatch):
         "cod_amount": 508.0, "total_amount": 508.0, "order_service": "regular",
     }
     assert payload["customer_details"]["name"] == "Customer"
-    assert payload["pickup_details"] == payload["rto_details"]
+    assert payload["pickup_details"] == {**payload["rts_details"], "pickup_type": "seller"}
+    assert payload["return_details"] == {**payload["rts_details"], "return_type": "seller"}
     assert payload["product_details"][0]["sku_id"] == "SKU-1"
     assert "client_sku_id" not in payload["product_details"][0]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("Picked", NormalizedShipmentStatus.PICKED_UP),
+    ("ofp", NormalizedShipmentStatus.PICKUP_SCHEDULED),
+    ("assigned_for_seller_pickup", NormalizedShipmentStatus.PICKUP_SCHEDULED),
+    ("Returned To Client", NormalizedShipmentStatus.RTO),
+    ("rts_d", NormalizedShipmentStatus.RTO),
+])
+def test_shadowfax_marketplace_tracking_status(raw, expected):
+    assert normalize_status(raw) == expected
+
+
+def test_shadowfax_local_validation_accepts_seller_pickup_contract():
+    payload = official_booking_payload()
+    _validate_shadowfax_booking_request(payload)
+
+
+@pytest.mark.parametrize("mutation, expected_field", [
+    (lambda p: p.update(order_type="warehouse"), "order_type"),
+    (lambda p: p["pickup_details"].update(pickup_type="warehouse"), "pickup_details.pickup_type"),
+    (lambda p: p["return_details"].update(return_type="origin"), "return_details.return_type"),
+    (lambda p: p.update(rto_details=p["rts_details"]), "rto_details"),
+    (lambda p: p.pop("rts_details"), "rts_details.name"),
+    (lambda p: p.pop("return_details"), "return_details.return_type"),
+    (lambda p: p["return_details"].update(pincode=560001), "return_details does not match rts_details"),
+    (lambda p: p["pickup_details"].pop("name"), "pickup_details.name"),
+])
+def test_shadowfax_blocks_incorrect_pickup_routing(mutation, expected_field):
+    payload = official_booking_payload()
+    mutation(payload)
+    with pytest.raises(HTTPException) as error:
+        _validate_shadowfax_booking_request(payload)
+    assert error.value.status_code == 422
+    assert expected_field in error.value.detail["fields"]
 
 
 def test_shadowfax_local_validation_blocks_blank_required_field():
