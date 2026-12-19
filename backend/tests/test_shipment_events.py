@@ -25,6 +25,9 @@ def db():
 @pytest.mark.parametrize(("provider_status", "expected"), [
     ("AWB Assigned", "booked"), ("Pickup Scheduled", "pickup_scheduled"),
     ("Picked Up", "picked_up"), ("In Transit", "in_transit"),
+    ("Picked", "picked_up"), ("ofp", "pickup_scheduled"), ("assigned_for_seller_pickup", "pickup_scheduled"),
+    ("Received from Client Warehouse", "picked_up"), ("Return to Seller initiated", "rto_initiated"),
+    ("rts_in_process", "rto_in_transit"), ("Returned To Client", "rto_delivered"), ("rts_d", "rto_delivered"),
     ("Out For Delivery", "out_for_delivery"), ("Delivery Attempted", "delivery_attempted"),
     ("NDR", "ndr"), ("Re-attempt scheduled", "reattempt"), ("Delivered", "delivered"),
     ("RTO Initiated", "rto_initiated"), ("RTO In Transit", "rto_in_transit"),
