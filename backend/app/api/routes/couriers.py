@@ -437,9 +437,17 @@ def _validate_shadowfax_booking_request(payload: dict[str, object]) -> None:
     order = payload.get("order_details") if isinstance(payload.get("order_details"), dict) else {}
     customer = payload.get("customer_details") if isinstance(payload.get("customer_details"), dict) else {}
     pickup = payload.get("pickup_details") if isinstance(payload.get("pickup_details"), dict) else {}
-    rto = payload.get("rto_details") if isinstance(payload.get("rto_details"), dict) else {}
+    rts = payload.get("rts_details") if isinstance(payload.get("rts_details"), dict) else {}
+    return_details = payload.get("return_details") if isinstance(payload.get("return_details"), dict) else {}
     products = payload.get("product_details") if isinstance(payload.get("product_details"), list) else []
-    if payload.get("order_type") != "warehouse": errors.append("order_type")
+    # Mumchies is onboarded for Forward Marketplace (doorstep seller pickup).
+    if payload.get("order_type") != "marketplace": errors.append("order_type")
+    if pickup.get("pickup_type") != "seller": errors.append("pickup_details.pickup_type")
+    if return_details.get("return_type") != "seller": errors.append("return_details.return_type")
+    if "rto_details" in payload: errors.append("rto_details")
+    # Both Unified API generations must refer to the same return address.
+    if {key: value for key, value in return_details.items() if key != "return_type"} != rts:
+        errors.append("return_details does not match rts_details")
     for field in ("client_order_id", "client_name", "product_value", "payment_mode", "cod_amount"):
         if order.get(field) in (None, ""): errors.append(f"order_details.{field}")
     if order.get("payment_mode") not in {"COD", "Prepaid"}: errors.append("order_details.payment_mode")
@@ -449,8 +457,9 @@ def _validate_shadowfax_booking_request(payload: dict[str, object]) -> None:
     if order.get("order_service") != "regular": errors.append("order_details.order_service")
     for label, details, required in (
         ("customer_details", customer, ("name", "contact", "address_line_1", "city", "state", "pincode")),
-        ("pickup_details", pickup, ("contact", "address_line_1", "city", "state", "pincode")),
-        ("rto_details", rto, ("name", "contact", "address_line_1", "city", "state", "pincode")),
+        ("pickup_details", pickup, ("name", "contact", "address_line_1", "city", "state", "pincode")),
+        ("rts_details", rts, ("name", "contact", "address_line_1", "city", "state", "pincode")),
+        ("return_details", return_details, ("name", "contact", "address_line_1", "city", "state", "pincode")),
     ):
         for field in required:
             if details.get(field) in (None, ""): errors.append(f"{label}.{field}")
@@ -601,7 +610,7 @@ async def _build_provider_booking_request(
     *,
     warehouse: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """Build the documented Shadowfax warehouse payload from existing OS data."""
+    """Build the Forward Marketplace seller-pickup payload from existing OS data."""
     address = _order_latest_address(order, operations)
     if not isinstance(address, dict):
         raise HTTPException(status_code=400, detail="Latest operational address is missing.")
@@ -664,7 +673,7 @@ async def _build_provider_booking_request(
     payment_mode = _order_payment_mode(order)
     product_value = sum(float(item.price) * item.quantity for item in order.products)
     payload = {
-        "order_type": "warehouse",
+        "order_type": "marketplace",
         "order_details": {
             "client_order_id": order.order_number,
             "client_name": "Mumchies Foods",
@@ -685,8 +694,11 @@ async def _build_provider_booking_request(
             "state": customer_address["state"],
             "pincode": int(pincode),
         },
-        "pickup_details": dict(warehouse_details),
-        "rto_details": dict(warehouse_details),
+        "pickup_details": {**warehouse_details, "pickup_type": "seller"},
+        # Legacy Unified API uses rts_details; current forward docs use return_details.
+        # Both represent the same Mumchies seller address, never a separate dispatch.
+        "rts_details": dict(warehouse_details),
+        "return_details": {**warehouse_details, "return_type": "seller"},
         "product_details": product_details,
     }
     _validate_shadowfax_booking_request(payload)
@@ -1221,7 +1233,7 @@ async def temporary_shadowfax_direct_test_324663(
     context = _booking_context(order, operations, package, selected_for_context)
     booking_request = await _build_provider_booking_request(context.order, _context_operations(context), context.package)
     delivery_pincode = str((booking_request.get("customer_details") or {}).get("pincode") or "")
-    for key in ("pickup_details", "rto_details"):
+    for key in ("pickup_details", "rts_details", "return_details"):
         details = booking_request.get(key)
         if isinstance(details, dict):
             details.pop("unique_code", None)
