@@ -62,7 +62,7 @@ import {
   type ManualExternalShipmentPayload,
 } from './services/orders'
 import { logout } from './services/auth'
-import { canUseDraft, emptyAddressDraft, isCurrentCourierSession, isCurrentDrawerRequest, type CourierSessionIdentity } from './order-drawer-integrity'
+import { canUseDraft, emptyAddressDraft, isCurrentCourierSession, isCurrentDrawerRequest, mergeContactActivity, type CourierSessionIdentity } from './order-drawer-integrity'
 import { useAuth } from './auth-context'
 import { UsersPage } from './components/UsersPage'
 import { NDRPage } from './components/NDRPage'
@@ -612,7 +612,7 @@ function App() {
     : 'Address Verification Pending'
 
   const saveCallLog = async () => {
-    if (!selectedOrder) return
+    if (!selectedOrder || addressInitializing || !operations) return
     const orderId = selectedOrder.internalId
     const generation = drawerGenerationRef.current
     const submittedCallResult = callResult
@@ -635,24 +635,30 @@ function App() {
         comment: submittedCallComment,
       })
       if (generation !== drawerGenerationRef.current || selectedOrderId !== orderId) return
-      setOperations(updated)
+      setOperations(current => mergeContactActivity(current, updated, 'call'))
       const session = courierSessionRef.current
       if (session && isCurrentDrawerRequest(session, selectedOrderId, drawerGenerationRef.current)) setCourierSession({ ...newCourierSession(orderId, generation), requestId: session.requestId })
       // A call log can only move a not-yet-shipped order between local operational states. An
       // order that already has an existing shipment/fulfilment must never be downgraded back to
       // "Ready for Booking" (or any other local state) by a call outcome - see Part 2/3 of the
       // 2026-07-21 shipment-state regression fix.
-      setOrders(prev => prev.map(order => order.internalId === orderId ? { ...order, latestCallResult: updated.call_logs?.[0]?.result || null, operationalStatus: (hasShipmentEvidence(order) ? order.operationalStatus : (updated.call_logs?.[0]?.result === 'Callback Requested' ? 'Callback Required' : updated.call_logs?.[0]?.result === 'Confirmed' ? (updated.address_verified ? 'Ready for Booking' : 'Address Verification Pending') : updated.call_logs?.[0]?.result === 'Wrong Number' ? 'Needs Review' : updated.call_logs?.[0]?.result === 'Cancelled' ? 'Cancelled' : 'Call Pending')) as OperationalStatus | null, addressVerified: updated.address_verified, addressVerifiedAt: updated.address_verified_at, addressVerifiedBy: updated.address_verified_by, verifiedAddressSnapshot: updated.verified_address_snapshot, correctedAddress: updated.corrected_address, courierSyncStatus: updated.courier_sync_status, courierSyncError: updated.courier_sync_error } : order).filter(order => {
+      const latestCallResult = updated.call_logs?.[0]?.result || null
+      const updateCallRow = (order: Order): Order => ({
+        ...order,
+        latestCallResult,
+        operationalStatus: hasShipmentEvidence(order) ? order.operationalStatus
+          : latestCallResult === 'Callback Requested' ? 'Callback Required'
+          : latestCallResult === 'Confirmed' ? (order.addressVerified ? 'Ready for Booking' : 'Address Verification Pending')
+          : latestCallResult === 'Wrong Number' ? 'Needs Review'
+          : latestCallResult === 'Cancelled' ? 'Cancelled' : 'Call Pending',
+      })
+      setOrders(prev => prev.map(order => order.internalId === orderId ? updateCallRow(order) : order).filter(order => {
         if (order.internalId !== orderId) return true
         if (queue === 'fresh') return false
         if (queue !== 'previous') return true
         return pendingView === 'on_hold' ? submittedCallResult === 'On Hold' : ['No Answer', 'Busy', 'Switched Off'].includes(submittedCallResult)
       }))
-      setSelectedOrderSnapshot(previous => previous ? {
-        ...previous,
-        latestCallResult: updated.call_logs?.[0]?.result || null,
-        operationalStatus: hasShipmentEvidence(previous) ? previous.operationalStatus : updated.call_logs?.[0]?.result === 'Confirmed' ? (updated.address_verified ? 'Ready for Booking' : 'Address Verification Pending') : updated.call_logs?.[0]?.result === 'Cancelled' ? 'Cancelled' : 'Call Pending',
-      } : previous)
+      setSelectedOrderSnapshot(previous => previous?.internalId === orderId ? updateCallRow(previous) : previous)
       setCallComment('')
       setNotice('Call attempt saved')
       if (submittedCallResult === 'Confirmed') {
@@ -666,13 +672,18 @@ function App() {
   }
 
   const saveAddressConfirmation = async () => {
-    if (!selectedOrder) return
+    if (!selectedOrder || addressInitializing || !operations) return
+    const orderId = selectedOrder.internalId
+    const generation = drawerGenerationRef.current
     try {
-      const updated = await addAddressConfirmationComment(selectedOrder.internalId, callComment)
-      setOperations(updated)
+      const updated = await addAddressConfirmationComment(orderId, callComment)
+      if (generation !== drawerGenerationRef.current || selectedOrderId !== orderId) return
+      setOperations(current => mergeContactActivity(current, updated, 'comment'))
       setCallComment('')
       setNotice('Address confirmation comment saved')
-    } catch (err) { setNotice((err as Error).message) }
+    } catch (err) {
+      if (generation === drawerGenerationRef.current && selectedOrderId === orderId) setNotice((err as Error).message)
+    }
   }
 
   const refreshAddressBookingEligibility = async (orderId: string, generation: number) => {
@@ -704,8 +715,8 @@ function App() {
     if (!selectedOrder) return
     const orderId = selectedOrder.internalId
     const generation = drawerGenerationRef.current
-    if (!canUseDraft(addressDraftOrderId && addressDraftGeneration !== null ? { orderId: addressDraftOrderId, generation: addressDraftGeneration } : null, orderId, generation, addressInitializing) || !operations) {
-      setNotice('Address is still loading or belongs to another order. Reload before saving.')
+    if (!canUseDraft(addressDraftOrderId && addressDraftGeneration !== null ? { orderId: addressDraftOrderId, generation: addressDraftGeneration } : null, orderId, generation, addressInitializing) || !operations?.address_draft_token) {
+      setNotice('Address details are not current. Reload before saving.')
       return
     }
     const clickStarted = performance.now()
@@ -1752,12 +1763,12 @@ const OrderDrawer = memo(function OrderDrawer({
 
           <Section title={orderContactSectionTitle(isPrepaid)}>
             <div className="space-y-3">
-              {isPrepaid ? <div className="grid gap-2 lg:grid-cols-[2fr_auto]"><input value={callComment} onChange={e => setCallComment(e.target.value)} placeholder="Address confirmation comment (optional)" className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none" /><button onClick={onSaveAddressConfirmation} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save Comment</button></div> : <div className="grid gap-2 lg:grid-cols-[1fr_2fr_auto]">
+              {isPrepaid ? <div className="grid gap-2 lg:grid-cols-[2fr_auto]"><input value={callComment} onChange={e => setCallComment(e.target.value)} placeholder="Address confirmation comment (optional)" className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none" /><button disabled={addressInitializing} onClick={onSaveAddressConfirmation} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save Comment</button></div> : <div className="grid gap-2 lg:grid-cols-[1fr_2fr_auto]">
                 <select value={callResult} onChange={e => setCallResult(e.target.value as CallResult)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none">
                   {callResults.map(result => <option key={result} value={result}>{callResultLabel(result)}</option>)}
                 </select>
                 <input value={callComment} onChange={e => setCallComment(e.target.value)} placeholder="Comment" className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none" />
-                <button onClick={onSaveCallLog} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save</button>
+                <button disabled={addressInitializing} onClick={onSaveCallLog} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save</button>
               </div>}
               {!isPrepaid && <div className="space-y-2">
                 {shouldShowCodWhatsApp(order.paymentType, callLog[0]?.result) && <button onClick={() => {

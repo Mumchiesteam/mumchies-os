@@ -197,7 +197,8 @@ describe('Orders latency regressions', () => {
 
   it('does not mark COD confirmation as Ready for Booking until address is verified', () => {
     const flow = source.slice(source.indexOf('const saveCallLog'), source.indexOf('const saveAddressConfirmation'))
-    expect(flow).toContain("updated.call_logs?.[0]?.result === 'Confirmed' ? (updated.address_verified ? 'Ready for Booking' : 'Address Verification Pending')")
+    expect(flow).toContain("latestCallResult === 'Confirmed' ? (order.addressVerified ? 'Ready for Booking' : 'Address Verification Pending')")
+    expect(flow).not.toContain('updated.address_verified')
   })
 
   it('shows booked before the secondary canonical readback', () => {
