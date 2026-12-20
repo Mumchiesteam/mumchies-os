@@ -33,3 +33,6 @@ api_router.include_router(courier_issues_router)
 api_router.include_router(reports_router)
 api_router.include_router(shadowfax_router)
 api_router.include_router(recovery_router)
+
+from app.api.routes.customer_support import router as support_router
+api_router.include_router(support_router)
