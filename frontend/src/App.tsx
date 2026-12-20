@@ -81,6 +81,7 @@ import { displayedOrderNumber, orderNumberClipboardValue, stopCopyPropagation } 
 import { courierSelectionKey, courierSelectionMatches } from './utils/courierSelection'
 import { applyConfirmedBookingState, isConfirmedLabelBooking, mergeCanonicalShipment } from './utils/postBooking'
 import { CourierIssuesPage } from './components/CourierIssuesPage'
+import { CustomerSupportPage } from './components/CustomerSupportPage'
 import { isPreviousPendingToday } from './utils/previousPending'
 import { DispatchQueueModal } from './components/DispatchQueueModal'
 import { QueueDateFilterControl } from './components/QueueDateFilterControl'
@@ -130,7 +131,7 @@ const newCourierSession = (orderId: string, generation: number): CourierSession 
   selectedKey: null, selectingKey: null, error: '', warnings: [],
 })
 
-const navItems = ['Dashboard', 'Orders', 'Analytics', 'NDR', 'Checkout Recovery', 'Reconciliation', 'Reports', 'Settings'] as const
+const navItems = ['Dashboard', 'Orders', 'Analytics', 'NDR', 'Checkout Recovery', 'Customer Support', 'Reconciliation', 'Reports', 'Settings'] as const
 export const workspaceLoadsForPage = (page: typeof navItems[number]) => ({
   orders: page === 'Orders',
   reconciliation: page === 'Reconciliation',
@@ -1063,7 +1064,7 @@ function App() {
             </div>
           </div>
           <nav className="ml-2 hidden flex-1 gap-2 overflow-x-auto md:flex">
-            {navItems.filter(item => item !== 'Settings' || authUser?.role === 'owner').map(item => (
+            {navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner') && (item !== 'Customer Support' || ['owner','admin'].includes(authUser?.role || ''))).map(item => (
               <button key={item} onClick={() => { if (item === 'Reports') navigateReports('/reports'); else { if (window.location.pathname.startsWith('/reports')) window.history.pushState({}, '', '/'); setActivePage(item) } }} className={`whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ${item === activePage ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{item}</button>
             ))}
           </nav>
@@ -1089,6 +1090,7 @@ function App() {
         {activePage === 'Settings' && authUser?.role === 'owner' && <UsersPage />}
         {activePage === 'Checkout Recovery' && <CheckoutRecovery canImport={['owner','admin'].includes(authUser?.role || '')} />}
         {activePage === 'NDR' && <NDRPage />}
+        {activePage === 'Customer Support' && ['owner','admin'].includes(authUser?.role || '') && <CustomerSupportPage />}
         {activePage === 'Reports' && <ReportsPage path={reportPath} navigate={navigateReports} />}
         {activePage === 'Reconciliation' && <div>
           <div className="mb-5"><p className="text-sm font-medium text-[#ff6b35]">Reconciliation</p><h2 className="mt-1 text-2xl font-bold tracking-tight">Order reconciliation</h2></div>

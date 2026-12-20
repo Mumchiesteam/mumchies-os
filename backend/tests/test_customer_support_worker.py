@@ -1,0 +1,116 @@
+"""Synthetic worker and provider contract tests. No real mailbox/network calls."""
+import asyncio
+from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
+import base64
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.base import Base
+from app.models.customer_support import SupportMessage, SupportState
+from app.services import customer_support as worker
+from app.services.customer_support_mail import Gmail, Zoho, Item
+from app.services.customer_support_policy import Decision
+from test_customer_support_policy import message, fulfilled, NOW
+
+class FakeMailbox:
+    provider="gmail"
+    mailbox="support@example.org"
+    read=AsyncMock()
+    reply=AsyncMock()
+
+class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.engine=create_engine("sqlite://", connect_args={"check_same_thread":False},poolclass=StaticPool)
+        SupportMessage.__table__.create(self.engine)
+        SupportState.__table__.create(self.engine)
+        self.sessions=sessionmaker(bind=self.engine)
+        self.db_patch=patch.object(worker,"SessionLocal",self.sessions);self.db_patch.start()
+        self.mode_patch=patch.dict(os.environ,{"SUPPORT_MODE":"live"});self.mode_patch.start()
+        self.clock_patch=patch.object(worker,"now",lambda:NOW);self.clock_patch.start()
+
+    def tearDown(self):
+        self.clock_patch.stop();self.mode_patch.stop();self.db_patch.stop();self.engine.dispose()
+
+    def rows(self):
+        with self.sessions() as db:
+            return [(r.status,r.reason,r.order_number) for r in db.scalars(select(SupportMessage)).all()]
+
+    async def test_verified_lookup_shopify_only(self):
+        service=AsyncMock()
+        service.graphql.return_value={"orders":{"nodes":[fulfilled()],"pageInfo":{"hasNextPage":False}}}
+        with patch.object(worker,"ShopifyService",return_value=service):
+            result=await worker.shopify_decision(message())
+        self.assertEqual(result.action,"send")
+        query,variables=service.graphql.call_args.args
+        self.assertIn("trackingInfo",query)
+        self.assertIn('email:"buyer@example.com"',variables["query"])
+        self.assertIn('name:"#333123"',variables["query"])
+
+    async def test_auto_send_once_even_if_polled_twice(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock()
+        item=Item("1","2",NOW)
+        with patch.object(worker,"shopify_decision",new=AsyncMock(return_value=Decision("send","verified_shopify_status","#333123","Verified tracking"))):
+            await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
+        mailbox.reply.assert_awaited_once()
+        self.assertEqual(self.rows(),[("auto_replied","verified_shopify_status","#333123")])
+
+    async def test_timeout_escalates_never_retries_send(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock(side_effect=TimeoutError)
+        item=Item("1","2",NOW)
+        with patch.object(worker,"shopify_decision",new=AsyncMock(return_value=Decision("send","verified_shopify_status","#333123","Verified tracking"))):
+            await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
+        mailbox.reply.assert_awaited_once()
+        self.assertEqual(self.rows()[0][:2],("open","send_outcome_uncertain"))
+
+    async def test_missing_shopify_data_is_escalation(self):
+        service=AsyncMock();service.graphql.side_effect=RuntimeError
+        with patch.object(worker,"ShopifyService",return_value=service):
+            result=await worker.shopify_decision(message())
+        self.assertEqual(result.reason,"shopify_data_unavailable")
+
+    async def test_test_mode_no_customer_email(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock()
+        with patch.dict(os.environ,{"SUPPORT_MODE":"test"}),patch.object(worker,"shopify_decision",new=AsyncMock(return_value=Decision("send","verified_shopify_status","#333123","Verified tracking"))):
+            await worker.process(mailbox,Item("1","2",NOW),set())
+        mailbox.reply.assert_not_awaited()
+        self.assertEqual(self.rows()[0][0],"would_send")
+
+    async def test_digest_once_after_9am_and_no_customer_email(self):
+        gmail=AsyncMock()
+        worker.claim("support@example.org",message(),Decision("escalate","missing_tracking_details","#333123"))
+        with patch.dict(os.environ,{"SUPPORT_DIGEST_TO":"ops@example.org"}):
+            await worker.send_digest(gmail);await worker.send_digest(gmail)
+        gmail.send.assert_awaited_once()
+        args=gmail.send.call_args.args
+        self.assertEqual(args[0],"ops@example.org")
+        self.assertIn("Unresolved escalations: 1",args[2])
+        self.assertNotIn("buyer@example.com",args[2])
+
+    async def test_message_delivery_targets_verified_sender_and_original_mailbox(self):
+        gmail=Gmail("support@example.org")
+        gmail.request=AsyncMock(return_value={"id":"confirmed"})
+        await gmail.reply(message(),"Actual verified tracking")
+        args=gmail.request.call_args
+        payload=args.kwargs["payload"]
+        raw=base64.urlsafe_b64decode(payload["raw"])
+        parsed=BytesParser(policy=policy.default).parsebytes(raw)
+        self.assertEqual(str(parsed["To"]),"buyer@example.com")
+        self.assertEqual(str(parsed["From"]),"support@example.org")
+        self.assertEqual(payload["threadId"],"2")
+        self.assertEqual(str(parsed["Auto-Submitted"]),"auto-replied")
+        with patch.dict(os.environ,{"SUPPORT_ZOHO_ACCOUNT_ID":"123","SUPPORT_ZOHO_INBOX_ID":"456"}):
+            zoho=Zoho("support@example.org");zoho.request=AsyncMock()
+            await zoho.reply(message(provider="zoho"),"Verified tracking")
+        sent=zoho.request.call_args.kwargs["payload"]
+        self.assertEqual(sent["fromAddress"],"support@example.org")
+        self.assertEqual(sent["toAddress"],"buyer@example.com")
+        self.assertEqual(sent["action"],"reply")
+
+if __name__=="__main__":
+    unittest.main()
