@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db.session import SessionLocal
 from app.models.customer_support import SupportMessage, SupportState
 from app.services.customer_support_mail import Gmail, Zoho, MailError
-from app.services.customer_support_policy import Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone
+from app.services.customer_support_policy import Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone, customer_ack, amendment_ack, ask_how_to_help, explicit_order_numbers, COURTESY_RE
 from app.services.shopify import ShopifyService
 
 log = logging.getLogger(__name__)
@@ -166,6 +166,37 @@ async def lookup_contact_candidate(service, email, phones, names, numbers):
 
 async def shopify_decision(email):
     prelim = precheck(email)
+    if prelim and prelim.action == "check_customer":
+        # A vague message is only answered if this sender is a verified recent buyer.
+        try:
+            service = ShopifyService()
+            rows, _ = read_connection(await service.graphql(QUERY, {"query":"email:" + quote_search(email.sender) + " AND created_at:>=" + (now()-timedelta(days=60)).date().isoformat()}), "orders")
+            if any(str(row.get("email") or "").strip().casefold() == email.sender for row in rows):
+                return ask_how_to_help()
+            return Decision("ignore", "not_customer_support")
+        except Exception:
+            log.warning("support_customer_identity_lookup_failed")
+            return Decision("escalate", "unknown_customer_identity")
+    if prelim and prelim.reason == "contact_amendment_requested":
+        # Read-only identification for the operations queue. Never disclose shipment data or mutate the order.
+        try:
+            numbers = explicit_order_numbers(email)
+            if len(numbers) > 1: return prelim
+            terms = ["email:" + quote_search(email.sender)]
+            if numbers:
+                terms.append("(name:" + quote_search("#" + numbers[0]) + " OR name:" + quote_search(numbers[0]) + ")")
+            else:
+                terms.append("created_at:>=" + (now()-timedelta(days=30)).date().isoformat())
+            rows, incomplete = read_connection(await ShopifyService().graphql(QUERY, {"query":" AND ".join(terms)}), "orders")
+            verified = [row for row in rows if str(row.get("email") or "").strip().casefold() == email.sender and (not numbers or str(row.get("name","")).lstrip("#") == numbers[0])]
+            candidates = verified if numbers else pending_orders(verified, now())
+            if not incomplete and len(candidates) == 1:
+                number = str(candidates[0].get("name","")).strip()
+                if re.fullmatch(r"#?[0-9]{4,10}", number):
+                    return amendment_ack(email, "#" + number.lstrip("#"))
+        except Exception:
+            log.warning("support_amendment_lookup_failed")
+        return prelim
     if prelim: return prelim
     numbers = order_numbers(email)
     if len(numbers) > 1: return ask_order_number()
@@ -204,11 +235,11 @@ def is_clarification_reply(email):
             .where(SupportMessage.provider == email.provider, SupportMessage.thread_id == email.thread_id,
                    SupportMessage.sender == email.sender)
             .order_by(SupportMessage.created_at.desc()).limit(1)).first()
-        return bool(latest and latest[0] in {"clarify_order_number", "clarify_order_details"} and latest[1] == "auto_replied")
+        return bool(latest and latest[0] in {"clarify_order_number", "clarify_order_details", "clarify_support_intent"} and latest[1] == "auto_replied")
 
 def clarification_input(email):
     # Only a reply to our own order-number request may bypass the normal follow-up escalation.
-    if not is_clarification_reply(email):
+    if COURTESY_RE.fullmatch(email.body) or not is_clarification_reply(email):
         return email
     body = email.body
     if normalize_phone(body.strip()):
@@ -216,15 +247,17 @@ def clarification_input(email):
     elif re.fullmatch(r"\s*#?\d{4,10}\s*", body):
         body = "Order #" + body.strip().lstrip("#")
     updated = replace(email, has_prior_thread=False, subject="Order status: " + email.subject, body=body)
-    return updated if len(order_numbers(updated)) == 1 or any(contact_hints(updated)) else email
+    return updated if len(order_numbers(updated)) == 1 or any(contact_hints(updated)) else replace(email, has_prior_thread=False)
 
 async def process(mailbox, item, already_replied):
     if await asyncio.to_thread(known, mailbox.provider, item.remote_id): return
     email = await mailbox.read(item)
     decision_input = await asyncio.to_thread(clarification_input, email)
     decision = await shopify_decision(decision_input)
-    if decision_input is not email and decision.reason in {"clarify_order_details", "clarify_order_number"}:
+    if decision_input is not email and decision.reason in {"clarify_order_details", "clarify_order_number", "clarify_support_intent"}:
         decision = Decision("escalate", "clarification_unresolved")
+    if decision.action == "escalate" and email.authenticated and email.direct and decision.reason not in {"sender_verification", "unknown_customer_identity"}:
+        decision = customer_ack(decision.reason, decision.order_number)
     if decision.action in {"send", "send_escalate"}:
         if item.remote_id in already_replied or (isinstance(mailbox, Gmail) and await mailbox.has_human_reply(item)):
             decision = Decision("escalate", decision.reason) if decision.action == "send_escalate" else Decision("ignore", "already_replied")

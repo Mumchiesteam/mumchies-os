@@ -80,9 +80,16 @@ class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_amendment_acknowledged_but_remains_open(self):
         mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message(subject="Please change delivery address"));mailbox.reply=AsyncMock()
         item=Item("1","2",NOW)
-        await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
+        with patch.object(worker,"ShopifyService",return_value=AsyncMock(graphql=AsyncMock(return_value={"orders":{"nodes":[],"pageInfo":{"hasNextPage":False}}}))):
+            await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
         mailbox.reply.assert_awaited_once()
         self.assertEqual(self.rows(),[("open","contact_amendment_requested","")])
+
+    async def test_customer_exception_acknowledged_and_open(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message(body="Please refund my order"));mailbox.reply=AsyncMock()
+        await worker.process(mailbox,Item("1","2",NOW),set())
+        mailbox.reply.assert_awaited_once()
+        self.assertEqual(self.rows(),[("open","complaint_or_action_requested","")])
 
     async def test_timeout_escalates_never_retries_send(self):
         mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock(side_effect=TimeoutError)

@@ -22,6 +22,11 @@ ROUTINE_EXTRA_RE = re.compile(r"\b(?:delivery\s*(?:\?|please|when|expected)|(?:e
 ROUTINE_HINDI_RE = re.compile(r"(?:ऑर्डर|पार्सल|डिलीवरी).{0,35}(?:कब|कहाँ|कहां|नहीं मिला|नहीं आया|स्टेटस|ट्रैकिंग)|(?:कब|कहाँ|कहां).{0,35}(?:ऑर्डर|पार्सल|डिलीवरी)")
 EXCEPTION_RE = re.compile(r"\b(?:refund|cancel|chargeback|fraud|damag\w*|broken|spoilt|spoiled|stale|allerg\w*|sick|wrong|missing (?:item|product)|reschedul\w*|do not deliver|change (?:my |the )?(?:phone|mobile|name)|not my order|short (?:of|quantity)|change (?:my |the )?address|return|replace|replacement|complain\w*|disappoint\w*|angry|urgent|scam|legal|delivered but|marked as delivered|delivery (?:failed|attempt)|rto|not happy|not provided|payment (?:failed|deducted)|duplicate|charge[ds]? twice)\b", re.I)
 AMENDMENT_RE = re.compile(r"\b(?:(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|replac\w*|alter\w*)\s+(?:(?:my|our|the|registered|shipping|delivery|billing|contact|order|customer|old|new|incorrect|wrong)\s+){0,6}(?:address|phone|mobile|contact number|pin code|pincode)|(?:wrong|incorrect)\s+(?:(?:shipping|delivery|registered|billing)\s+)?(?:address|phone|mobile|contact number|pin code|pincode)|(?:address|phone(?: number)?|mobile(?: number)?|contact number|pin code|pincode)\s+(?:(?:is|was|needs? to be|should be|must be|has to be)\s+)?(?:chang\w*|updat\w*|corrected|amend\w*|modif\w*|edit\w*|wrong|incorrect))\b", re.I)
+BUSINESS_RE = re.compile(r"\b(?:seo services|seo audit|guest post|backlinks?|lead generation|digital marketing (?:agency|services)|marketing services|brand collaboration|influencer collaboration|business proposal|sales pitch|book a demo|schedule a demo|vendor (?:onboarding|payment|invoice)|supplier (?:invoice|quotation)|purchase order|job application|job opening|resume attached|recruitment|monthly meeting|meeting agenda|newsletter|unsubscribe|sponsorship proposal|distribution proposal|wholesale partnership|agency services|our services|our company offers|grow your (?:sales|business|brand)|your (?:shopify|ecommerce) store|quotation for packaging)\b", re.I)
+PERSONAL_RE = re.compile(r"\b(?:my|our|i (?:placed|ordered|bought|purchased|paid for|received|haven.t received|have not received|am waiting for)|we (?:placed|ordered|bought|purchased|paid for|received|haven.t received|have not received))\b.{0,45}\b(?:order|parcel|package|shipment|product|laddu|mathri|delivery|payment|refund)\b", re.I | re.S)
+PRODUCT_QUERY_RE = re.compile(r"\b(?:ingredients|allergens?|shelf life|expiry date|vegetarian|vegan|gluten|availability|in stock|out of stock|price|pricing|shipping charges|cash on delivery|cod|bulk order|how to order|how to buy)\b", re.I)
+PRODUCT_RE = re.compile(r"\b(?:mumchies|laddu|laddoo|ladoo|mathri|shakarpara|chivda|millet|noodles|pasta|gajak|barfi|kaju katli|snacks|sweets|product)\b", re.I)
+COURTESY_RE = re.compile(r"^\s*(?:thanks(?: a lot| so much| very much)?|thank you(?: so much| very much)?|ok(?:ay)?(?: thanks)?|noted(?: thanks)?|received(?: thanks)?|got it(?: thanks)?|great(?: thanks)?|thank you for (?:your response|the update|the information))\s*[!.]*\s*$", re.I)
 SUPPORT_RE = re.compile(r"\b(?:order|parcel|package|delivery|tracking|laddu|mumchies|refund|product|dispatch|shipment|cancel|complaint)\b", re.I)
 EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 TRUSTED_AUTH = {"gmail": {"mx.google.com"}, "zoho": {"mx.zoho.com", "mx.zoho.in", "mx.zoho.eu", "mx.zohomail.com", "mx.zohomail.in"}}
@@ -109,27 +114,69 @@ def parse_message(provider, remote_id, thread_id, raw, mailbox, received_at=None
                     message_id, references, authenticated, automatic, attachment, bool(direct),
                     bool(message.get("In-Reply-To") or message.get("References")), received_at)
 
+def support_intent(email):
+    text = email.subject + "\n" + email.body
+    personal = bool(PERSONAL_RE.search(text))
+    amendment = bool(AMENDMENT_RE.search(email.subject) or AMENDMENT_RE.search(email.body))
+    if BUSINESS_RE.search(text) and not re.search(r"\b(?:my (?:order|parcel|package|refund)|(?:i|we) (?:placed|ordered|bought|purchased|paid for|received|have not received|haven.t received))\b", text, re.I):
+        return "business"
+    if routine(text) or personal or amendment:
+        return "customer"
+    if EXCEPTION_RE.search(text) and (SUPPORT_RE.search(text) or PRODUCT_RE.search(text) or re.search(r"\b(my|i|please|kindly)\b", text, re.I)):
+        return "customer"
+    if PRODUCT_QUERY_RE.search(text) and (PRODUCT_RE.search(text) or "order" in text.casefold() or (email.provider == "zoho" and re.search(r"\b(?:what|how|is|are|do you|can you|please)\b",text,re.I))):
+        return "customer"
+    if explicit_order_numbers(email):
+        return "customer"
+    if SUPPORT_RE.search(text) and re.search(r"\b(?:help|assistance|issue|query|question|problem|need|please|kindly)\b",text,re.I):
+        return "customer"
+    return "unknown"
+
+def customer_ack(reason, order_number=""):
+    if reason == "contact_amendment_requested":
+        raise ValueError("use amendment_ack")
+    if reason in {"shopify_data_unavailable", "incomplete_shopify_search", "missing_tracking_details", "missing_or_multiple_tracking", "delivery_exception", "unclear_fulfillment_status", "aged_undelivered_order", "unfulfilled_aged_order", "past_estimated_delivery", "partial_or_ambiguous_fulfillment", "unrecognized_order_name", "delivered_not_received", "cancelled_order"}:
+        body = "We have received your order inquiry. Our team will review the latest information and get back to you. We don't have a confirmed update to share at the moment."
+    elif reason == "contact_match_requires_email_verification":
+        body = "To protect your order information, please contact us from the email address used to place the order. Our team will also review your request."
+    else:
+        body = "We have received your request and passed it to our customer care team for review. If you have not already included the order number or any relevant details, please reply with them."
+    return Decision("send_escalate", reason, order_number, "Hi,\n\nThanks for reaching out to Mumchies!\n\n"+body+"\n\nWarm regards,\nTeam Mumchies")
+
+def amendment_ack(email, order_number=""):
+    body = "We have received your request to update your delivery address or mobile number and passed it to our team for review. We will check whether the change is still possible. If the shipment has already been booked or dispatched, changes may require courier assistance and are not guaranteed."
+    if not order_number and not explicit_order_numbers(email):
+        body += "\n\nIf not already provided, please share your order number or the mobile number used at checkout."
+    body += "\nPlease include the corrected delivery address or mobile number if you have not already shared it."
+    return Decision("send_escalate", "contact_amendment_requested", order_number,
+        "Hi,\n\nThanks for reaching out to Mumchies!\n\n"+body+"\n\nWarm regards,\nTeam Mumchies")
+
+def ask_how_to_help():
+    return Decision("send", "clarify_support_intent", "", "Hi,\n\nThanks for reaching out to Mumchies! Could you please tell us how we can help? If this relates to an order, please include your order number or the mobile number used at checkout, if not already provided.\n\nWarm regards,\nTeam Mumchies")
+
 def precheck(email):
     text = email.subject + "\n" + email.body
     if email.automatic:
         return Decision("ignore", "automated_or_bulk")
-    if email.provider == "gmail" and not (SUPPORT_RE.search(text) or AMENDMENT_RE.search(text) or routine(text)):
+    if COURTESY_RE.fullmatch(email.body) and email.has_prior_thread:
+        return Decision("ignore", "courtesy_only")
+    intent = support_intent(email)
+    if intent == "business":
         return Decision("ignore", "not_customer_support")
     if not email.authenticated or not email.direct:
-        return Decision("escalate", "sender_verification")
+        return Decision("escalate", "sender_verification") if intent == "customer" else Decision("ignore", "unverified_non_customer")
+    if intent == "unknown":
+        return Decision("check_customer", "unknown_customer_intent")
+    if AMENDMENT_RE.search(email.subject) or AMENDMENT_RE.search(email.body):
+        return amendment_ack(email)
     if email.attachment:
         return Decision("escalate", "attachment")
-    if AMENDMENT_RE.search(email.subject) or AMENDMENT_RE.search(email.body):
-        if email.has_prior_thread:
-            return Decision("escalate", "contact_amendment_requested")
-        return Decision("send_escalate", "contact_amendment_requested", "",
-            "Hi,\n\nThanks for reaching out to Mumchies! We have received your request to update your order contact or delivery details and have passed it to our team for review. Please note that changes are not confirmed and may not be possible once an order has been dispatched. If you have not already provided it, please reply with your order number.\n\nWarm regards,\nTeam Mumchies")
     if EXCEPTION_RE.search(text) or re.search(r"(?:रद्द|कैंसल|रिफंड|वापस|खराब|गलत|टूटा|पैसे वापस|बदलना)", text):
         return Decision("escalate", "complaint_or_action_requested")
+    if not routine(text):
+        return Decision("escalate", "customer_follow_up" if email.has_prior_thread else "unclassified")
     if email.has_prior_thread:
         return Decision("escalate", "customer_follow_up")
-    if not routine(text):
-        return Decision("escalate", "unclassified")
     return None
 
 def routine(text):
