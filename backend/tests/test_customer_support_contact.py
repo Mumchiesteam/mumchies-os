@@ -94,10 +94,10 @@ class ContactLookupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_contact_amendment_acknowledged_and_escalated(self):
         for subject in ("Please update my shipping address","Correct mobile number","Delivery address is wrong"):
-            decision,service=await self.run_lookup(message(subject=subject),[])
+            decision,service=await self.run_lookup(message(subject=subject),[reply([])])
             self.assertEqual((decision.action,decision.reason),("send_escalate","contact_amendment_requested"))
-            self.assertIn("changes are not confirmed",decision.reply)
-            service.graphql.assert_not_awaited()
+            self.assertIn("not guaranteed",decision.reply)
+            service.graphql.assert_awaited_once()
 
     async def test_phone_only_clarification_follow_up(self):
         mail=message(subject="Re: Where is my order?",body="9876543210",prior=True)
@@ -151,3 +151,33 @@ class ContactLookupTests(unittest.IsolatedAsyncioTestCase):
         decision,service=await self.run_lookup(message(),[reply([row])])
         self.assertEqual((decision.reason,decision.order_number),("verified_shopify_status","#333123"))
         self.assertIn('name:"333123"',service.graphql.call_args.args[1]["query"])
+
+    async def test_both_inboxes_ignore_sales_and_business(self):
+        for provider in ("gmail","zoho"):
+            for subject, body in [
+                ("SEO services for Mumchies","We can grow your sales and orders."),
+                ("Business proposal","Please book a demo of our order management product."),
+                ("Monthly meeting","Please confirm your attendance.")]:
+                decision,service=await self.run_lookup(message(subject=subject,body=body,provider=provider),[])
+                self.assertEqual(decision.action,"ignore")
+                service.graphql.assert_not_awaited()
+
+    async def test_unknown_sender_not_customer_ignored(self):
+        decision,_=await self.run_lookup(message(subject="Hello",body="Hi there",provider="zoho"),[reply([])])
+        self.assertEqual(decision.action,"ignore")
+
+    async def test_known_customer_vague_request_gets_clarification(self):
+        decision,_=await self.run_lookup(message(subject="Hello",body="Hi there",provider="zoho"),[reply([order(333123)])])
+        self.assertEqual((decision.action,decision.reason),("send","clarify_support_intent"))
+
+    async def test_address_change_links_verified_order_for_queue(self):
+        decision,service=await self.run_lookup(message(subject="Change delivery address for order #333123",body="New address: Test Address"),[reply([order(333123)])])
+        self.assertEqual((decision.action,decision.reason,decision.order_number),("send_escalate","contact_amendment_requested","#333123"))
+        self.assertNotIn("Track your order",decision.reply)
+        self.assertNotIn("share your order number",decision.reply)
+        service.graphql.assert_awaited_once()
+
+    async def test_thank_you_no_reply(self):
+        decision,service=await self.run_lookup(message(subject="Re: order status",body="Thank you!",prior=True),[])
+        self.assertEqual(decision.action,"ignore")
+        service.graphql.assert_not_awaited()
