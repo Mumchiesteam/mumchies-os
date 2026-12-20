@@ -197,6 +197,9 @@ async def run_once():
         if os.getenv("DATABASE_URL"):
             await asyncio.to_thread(set_state, "worker_mode", "off")
             await asyncio.to_thread(set_state, "worker_health", "disabled")
+            if os.getenv("SUPPORT_SETUP_CHECK") == "1" or os.getenv("SUPPORT_ZOHO_AUTH_CODE"):
+                from app.services.customer_support_setup import off_setup
+                await off_setup(get_state, set_state, digest_claim, ShopifyService(), QUERY)
         log.info("support_cron_disabled")
         return
     if not os.getenv("DATABASE_URL"):
@@ -219,6 +222,9 @@ async def run_once():
             await asyncio.to_thread(set_state, "digest_health", "send_failed")
     for provider, maker, env in [("zoho", Zoho, "SUPPORT_ZOHO_ADDRESS"), ("gmail", Gmail, "SUPPORT_GMAIL_ADDRESS")]:
         try:
+            if provider == "zoho" and not all(os.getenv("SUPPORT_ZOHO_" + k) for k in ("REFRESH_TOKEN","ACCOUNT_ID","INBOX_ID")):
+                from app.services.customer_support_setup import load_credentials
+                await asyncio.to_thread(load_credentials)
             await asyncio.wait_for(poll(maker(os.environ[env])), timeout=90)
             await asyncio.to_thread(set_state, "health_"+provider, "ok")
         except Exception:

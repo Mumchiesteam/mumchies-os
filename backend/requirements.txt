@@ -12,3 +12,5 @@ reportlab==5.0.0
 Pillow==11.3.0
 google-auth==2.40.3
 google-api-python-client==2.177.0
+
+cryptography==46.0.5
