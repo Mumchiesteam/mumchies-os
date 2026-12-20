@@ -41,9 +41,9 @@ export function CustomerSupportPage(){
       <div><h2 className="text-xl font-semibold text-slate-900">Customer Support</h2><p className="text-sm text-slate-500">Shopify-only order status replies and exceptions requiring action.</p></div>
       <button onClick={()=>void refresh()} className="rounded-lg border px-4 py-2 text-sm" disabled={loading}>{loading?'Loading…':'Refresh'}</button>
     </div>
-    {data?.mode!=='live'&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Automatic sending is {data?.mode==='test'?'in test mode':'disabled'}. No customer email is sent by Mumchies OS.</div>}
-    <div className="grid gap-3 sm:grid-cols-3">
-      {['health_zoho','health_gmail','digest_health'].map((key,i)=><div key={key} className="rounded-xl border bg-white p-3"><p className="text-xs text-slate-500">{['Zoho inbox','Gmail inbox','Daily escalation email'][i]}</p><p className="text-sm font-semibold">{title(data?.health[key]?.value||'not connected')}</p><p className="text-xs text-slate-500">{date(data?.health[key]?.time||null)}</p></div>)}
+    {data?.mode!=='live'&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Automatic sending is {data?.mode==='test'?'in test mode':'disabled'}. Customer email sending is not enabled.</div>}
+    <div className="grid gap-3 sm:grid-cols-4">
+      {['health_zoho','health_gmail','digest_health','worker_health'].map((key,i)=><div key={key} className="rounded-xl border bg-white p-3"><p className="text-xs text-slate-500">{['Zoho inbox','Gmail inbox','Daily escalation email','Scheduled worker'][i]}</p><p className="text-sm font-semibold">{title(data?.health[key]?.value||'not connected')}</p><p className="text-xs text-slate-500">{date(data?.health[key]?.time||null)}</p></div>)}
     </div>
     <div className="flex flex-wrap gap-2">
       {tabs.map(tab=><button key={tab} className={'rounded-full px-4 py-2 text-sm '+(filter===tab?'bg-slate-900 text-white':'bg-slate-100 text-slate-700')} onClick={()=>{setFilter(tab);setPage(1);setSelected(null)}}>{title(tab==='open'?'open_escalations':tab)} ({data?.counts[tab]||0})</button>)}

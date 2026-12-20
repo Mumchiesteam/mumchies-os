@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from app.core.identity import current_user
 from app.db.session import get_db
 from app.models.customer_support import SupportMessage, SupportState
-from app.services.customer_support import mode
 
 router = APIRouter(prefix="/customer-support", tags=["customer-support"])
 
@@ -27,10 +26,14 @@ def queue(request: Request, status: str="open", page: int=1, db: Session=Depends
     counts=dict(db.execute(select(SupportMessage.status,func.count()).group_by(SupportMessage.status)).all())
     rows=db.scalars(select(SupportMessage).where(SupportMessage.status==status).order_by(SupportMessage.created_at.asc() if status=="open" else SupportMessage.created_at.desc()).offset((page-1)*50).limit(50)).all()
     states={}
-    for key in ("health_zoho","health_gmail","digest_health"):
+    for key in ("health_zoho","health_gmail","digest_health","worker_health"):
         item=db.get(SupportState,key)
         states[key]={"value":item.value,"time":item.updated_at} if item else {"value":"not_connected","time":None}
-    return {"mode":mode(),"counts":counts,"items":[public(row) for row in rows],"health":states,"page_size":50}
+    worker_mode=db.get(SupportState,"worker_mode")
+    heartbeat=db.get(SupportState,"worker_health")
+    if heartbeat and heartbeat.updated_at.replace(tzinfo=timezone.utc)<datetime.now(timezone.utc)-timedelta(minutes=15):
+        states["worker_health"]["value"]="stale"
+    return {"mode":worker_mode.value if worker_mode else "off","counts":counts,"items":[public(row) for row in rows],"health":states,"page_size":50}
 
 class Resolve(BaseModel):
     note: str=Field(min_length=1,max_length=2000)
