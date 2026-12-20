@@ -49,7 +49,7 @@ class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cron_runs_once_and_isolates_mailbox_failure(self):
         env={"SUPPORT_MODE":"test","DATABASE_URL":"sqlite://","SUPPORT_START_AT":"2026-12-20T00:00:00Z","SUPPORT_ZOHO_ADDRESS":"zoho@example.org","SUPPORT_GMAIL_ADDRESS":"gmail@example.org"}
-        with patch.dict(os.environ,env),patch.object(worker,"Zoho",return_value="zoho"),patch.object(worker,"Gmail",return_value="gmail"),patch.object(worker,"poll",new=AsyncMock(side_effect=[RuntimeError(),None])) as poll,patch.object(worker,"send_digest",new=AsyncMock()) as digest:
+        with patch.dict(os.environ,env),patch.object(worker,"Zoho",return_value="zoho"),patch.object(worker,"Gmail",return_value="gmail"),patch.object(worker,"poll",new=AsyncMock(side_effect=[RuntimeError(),None])) as poll,patch.object(worker,"send_digest",new=AsyncMock()) as digest,patch.object(worker,"verify_contact_queries",new=AsyncMock()):
             with self.assertRaises(RuntimeError):
                 await worker.run_once()
             self.assertEqual(poll.await_count,2)
@@ -76,6 +76,13 @@ class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
             await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
         mailbox.reply.assert_awaited_once()
         self.assertEqual(self.rows(),[("auto_replied","verified_shopify_status","#333123")])
+
+    async def test_amendment_acknowledged_but_remains_open(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message(subject="Please change delivery address"));mailbox.reply=AsyncMock()
+        item=Item("1","2",NOW)
+        await worker.process(mailbox,item,set());await worker.process(mailbox,item,set())
+        mailbox.reply.assert_awaited_once()
+        self.assertEqual(self.rows(),[("open","contact_amendment_requested","")])
 
     async def test_timeout_escalates_never_retries_send(self):
         mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock(side_effect=TimeoutError)

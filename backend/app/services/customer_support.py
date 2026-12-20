@@ -1,6 +1,8 @@
 """Durable touchless support loop. Order data comes only from Shopify."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
+import re
 import logging
 import os
 from zoneinfo import ZoneInfo
@@ -11,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db.session import SessionLocal
 from app.models.customer_support import SupportMessage, SupportState
 from app.services.customer_support_mail import Gmail, Zoho, MailError
-from app.services.customer_support_policy import Decision, decide, order_numbers, pick_order, precheck
+from app.services.customer_support_policy import Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone
 from app.services.shopify import ShopifyService
 
 log = logging.getLogger(__name__)
@@ -57,12 +59,12 @@ def known(provider, remote):
         return bool(db.scalar(select(SupportMessage.id).where(SupportMessage.provider==provider, SupportMessage.remote_id==remote).limit(1)))
 
 def claim(mailbox, email, decision):
-    status = {"ignore":"ignored", "escalate":"open", "send":"sending"}[decision.action]
-    if status == "sending" and mode() != "live": status = "would_send"
+    status = {"ignore":"ignored", "escalate":"open", "send":"sending", "send_escalate":"sending"}[decision.action]
+    if status == "sending" and mode() != "live": status = "open" if decision.action == "send_escalate" else "would_send"
     with SessionLocal() as db:
         item = SupportMessage(id=email.fingerprint, provider=email.provider, remote_id=email.remote_id,
           thread_id=email.thread_id, mailbox=mailbox, sender=email.sender if status!="ignored" else None,
-          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status=="open" else None,
+          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status=="open" or decision.action=="send_escalate" else None,
           order_number=decision.order_number, status=status, reason=decision.reason,
           created_at=email.received_at or now(), updated_at=now())
         db.add(item)
@@ -85,34 +87,147 @@ def recover_interrupted():
                    .values(status="open", reason="send_outcome_uncertain", updated_at=now()))
         db.commit()
 
+HINT_QUERY = QUERY.replace("name email createdAt", """name email phone
+      shippingAddress { name phone }
+      billingAddress { name phone }
+      createdAt""")
+CUSTOMER_QUERY = """query SupportCustomerLookup($query: String!) {
+  customers(first: 15, query: $query) {
+    pageInfo { hasNextPage }
+    nodes { id firstName lastName defaultPhoneNumber { phoneNumber } }
+  }
+}"""
+CANDIDATE_QUERY = QUERY.replace("name email createdAt", "name email customer { id } createdAt")
+
+def quote_search(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+def read_connection(result, key):
+    connection = result.get(key) or {}
+    if not isinstance(connection.get("nodes"), list):
+        raise ValueError("Shopify connection unavailable")
+    return connection["nodes"], connection.get("pageInfo", {}).get("hasNextPage", True)
+
+def choose_verified(email, rows, incomplete, narrowed=False):
+    exact = eligible_orders(email, rows)
+    if incomplete:
+        return ask_order_number() if not order_numbers(email) and len(pending_orders(exact, now())) > 1 else None
+    if len(exact) == 1 and not narrowed:
+        return decide(email, exact[0], now())
+    if not order_numbers(email):
+        pending = pending_orders(exact, now())
+        if len(pending) == 1:
+            return decide(email, pending[0], now())
+        if len(pending) > 1:
+            return ask_order_number()
+    return None
+
+async def lookup_contact_candidate(service, email, phones, names, numbers):
+    """Phone/name are search hints, never proof that the sender owns an order."""
+    if len(phones) > 1 or len(names) > 1 or not (phones or names):
+        return None
+    terms = []
+    if phones:
+        terms.append("phone:" + quote_search(phones[0]))
+    if names:
+        words = names[0].split()
+        terms.extend(["first_name:" + quote_search(words[0]), "last_name:" + quote_search(words[-1])])
+    rows, incomplete = read_connection(await service.graphql(CUSTOMER_QUERY, {"query":" AND ".join(terms)}), "customers")
+    matches = [row for row in rows if
+               (not phones or normalize_phone((row.get("defaultPhoneNumber") or {}).get("phoneNumber")) == phones[0]) and
+               (not names or normalize_name(" ".join(str(row.get(k) or "") for k in ("firstName","lastName"))) == names[0])]
+    if incomplete or len(matches) != 1:
+        return None
+    customer_id = str(matches[0].get("id",""))
+    if not re.fullmatch(r"gid://shopify/Customer/\d+", customer_id):
+        return None
+    terms = ["customer_id:" + customer_id.rsplit("/",1)[1]]
+    if numbers:
+        terms.append("name:" + quote_search("#" + numbers[0]))
+    else:
+        terms.append("created_at:>=" + (now()-timedelta(days=30)).date().isoformat())
+    rows, incomplete = read_connection(await service.graphql(CANDIDATE_QUERY, {"query":" AND ".join(terms)}), "orders")
+    rows = [row for row in rows if (row.get("customer") or {}).get("id") == customer_id and
+            (not numbers or str(row.get("name","")).lstrip("#") == numbers[0])]
+    if incomplete:
+        return None
+    selected = rows if numbers else pending_orders(rows, now())
+    verified = [row for row in selected if str(row.get("email") or "").strip().casefold() == email.sender]
+    # A customer ID and matching hints may narrow orders; still require exact sender email.
+    if len(selected) == 1 and len(verified) == 1:
+        return decide(email, verified[0], now())
+    if len(selected) > 1 and len(selected) == len(verified) and not numbers:
+        return ask_order_number()
+    if len(selected) == 1:
+        number = str(selected[0].get("name",""))
+        if re.fullmatch(r"#[0-9]{4,10}", number):
+            return Decision("escalate", "contact_match_requires_email_verification", number)
+    return None
+
 async def shopify_decision(email):
     prelim = precheck(email)
     if prelim: return prelim
     numbers = order_numbers(email)
-    if len(numbers) > 1: return Decision("escalate", "multiple_order_numbers")
-    # Search is constrained by exact sender, and every returned record is independently checked.
-    # No internal order read-model, local shipment table, or courier API is used.
-    escaped = email.sender.replace("\\", "\\\\").replace('"', '\\"')
-    terms = [f'email:"{escaped}"']
-    if numbers: terms.append(f'name:"#' + numbers[0] + '"')
-    else: terms.append("created_at:>=" + (now()-timedelta(days=60)).date().isoformat())
+    if len(numbers) > 1: return ask_order_number()
+    phones, names = contact_hints(email)
+    service = ShopifyService()
+    query = HINT_QUERY if (phones or names) and not numbers else QUERY
+    terms = ["email:" + quote_search(email.sender)]
+    if numbers:
+        terms.append("name:" + quote_search("#" + numbers[0]))
+    else:
+        terms.append("created_at:>=" + (now()-timedelta(days=60)).date().isoformat())
     try:
-        result = await ShopifyService().graphql(QUERY, {"query":" AND ".join(terms)})
-        connection = result.get("orders") or {}
-        if "nodes" not in connection: return Decision("escalate", "shopify_data_unavailable")
-        order = pick_order(email, connection["nodes"], connection.get("pageInfo", {}).get("hasNextPage", True))
-        return decide(email, order)
+        rows, incomplete = read_connection(await service.graphql(query, {"query":" AND ".join(terms)}), "orders")
+        narrowed = False
+        if incomplete and not numbers:
+            terms[-1] = "created_at:>=" + (now()-timedelta(days=30)).date().isoformat()
+            rows, incomplete = read_connection(await service.graphql(query, {"query":" AND ".join(terms)}), "orders")
+            narrowed = True
+        verified = choose_verified(email, rows, incomplete, narrowed)
+        if verified:
+            return verified
+        if (phones or names) and not incomplete:
+            candidate = await lookup_contact_candidate(service, email, phones, names, numbers)
+            if candidate:
+                return candidate
+        return Decision("escalate", "incomplete_shopify_search") if incomplete else ask_order_details()
     except Exception:
         log.warning("support_shopify_lookup_failed")
         return Decision("escalate", "shopify_data_unavailable")
 
+def is_clarification_reply(email):
+    if not email.has_prior_thread or not email.authenticated or not email.direct:
+        return False
+    with SessionLocal() as db:
+        latest = db.execute(select(SupportMessage.reason, SupportMessage.status)
+            .where(SupportMessage.provider == email.provider, SupportMessage.thread_id == email.thread_id,
+                   SupportMessage.sender == email.sender)
+            .order_by(SupportMessage.created_at.desc()).limit(1)).first()
+        return bool(latest and latest[0] in {"clarify_order_number", "clarify_order_details"} and latest[1] == "auto_replied")
+
+def clarification_input(email):
+    # Only a reply to our own order-number request may bypass the normal follow-up escalation.
+    if not is_clarification_reply(email):
+        return email
+    body = email.body
+    if normalize_phone(body.strip()):
+        body = "Phone: " + body.strip()
+    elif re.fullmatch(r"\s*#?\d{4,10}\s*", body):
+        body = "Order #" + body.strip().lstrip("#")
+    updated = replace(email, has_prior_thread=False, subject="Order status: " + email.subject, body=body)
+    return updated if len(order_numbers(updated)) == 1 or any(contact_hints(updated)) else email
+
 async def process(mailbox, item, already_replied):
     if await asyncio.to_thread(known, mailbox.provider, item.remote_id): return
     email = await mailbox.read(item)
-    decision = await shopify_decision(email)
-    if decision.action == "send":
+    decision_input = await asyncio.to_thread(clarification_input, email)
+    decision = await shopify_decision(decision_input)
+    if decision_input is not email and decision.reason in {"clarify_order_details", "clarify_order_number"}:
+        decision = Decision("escalate", "clarification_unresolved")
+    if decision.action in {"send", "send_escalate"}:
         if item.remote_id in already_replied or (isinstance(mailbox, Gmail) and await mailbox.has_human_reply(item)):
-            decision = Decision("ignore", "already_replied")
+            decision = Decision("escalate", decision.reason) if decision.action == "send_escalate" else Decision("ignore", "already_replied")
     sending = await asyncio.to_thread(claim, mailbox.mailbox, email, decision)
     if not sending: return
     try:
@@ -121,7 +236,7 @@ async def process(mailbox, item, already_replied):
         # A timeout can mean accepted but not confirmed. Queue instead of retrying.
         await asyncio.to_thread(complete, email.fingerprint, "open", "send_outcome_uncertain", email.body[:5000])
     else:
-        await asyncio.to_thread(complete, email.fingerprint, "auto_replied")
+        await asyncio.to_thread(complete, email.fingerprint, "open" if decision.action == "send_escalate" else "auto_replied")
 
 async def poll(mailbox):
     await mailbox.check_identity()
@@ -188,6 +303,23 @@ async def send_digest(gmail):
         await asyncio.to_thread(set_state, key, "sent")
         await asyncio.to_thread(set_state, "digest_health", "sent")
 
+async def verify_contact_queries():
+    # A one-time read-only schema/access check against the same production Shopify credentials.
+    for key, query, connection, search in (
+        ("setup_contact_orders", HINT_QUERY, "orders", "created_at:>=" + now().date().isoformat()),
+        ("setup_contact_customers", CUSTOMER_QUERY, "customers", "id:>0"),
+        ("setup_contact_candidate", CANDIDATE_QUERY, "orders", "created_at:>=" + now().date().isoformat()),
+    ):
+        if await asyncio.to_thread(get_state, key):
+            continue
+        try:
+            read_connection(await ShopifyService().graphql(query, {"query":search}), connection)
+            await asyncio.to_thread(set_state, key, "ok")
+            log.info("%s_ok", key)
+        except Exception:
+            await asyncio.to_thread(set_state, key, "failed")
+            log.warning("%s_failed", key)
+
 async def run_once():
     """One bounded scheduled invocation; never start OS background services."""
     current = mode()
@@ -210,6 +342,10 @@ async def run_once():
     await asyncio.to_thread(set_state, "worker_mode", current)
     await asyncio.to_thread(set_state, "worker_health", "running")
     await asyncio.to_thread(recover_interrupted)
+    try:
+        await asyncio.wait_for(verify_contact_queries(), timeout=30)
+    except Exception:
+        log.warning("support_contact_verification_incomplete")
     failed = False
     # Send the daily summary before polling so a slow mailbox cannot delay it.
     if current == "live":
