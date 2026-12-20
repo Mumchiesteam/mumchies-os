@@ -327,19 +327,4 @@ def courier_advice(body: dict):
                  str(body.get("payment")),choices,str(body.get("customer") or ""),str(body.get("id")))
 
 
-@app.on_event("startup")
-async def start_customer_support_worker() -> None:
-    from app.services.customer_support import mode, support_loop
-    if mode() in {"test", "live"}:
-        app.state.customer_support_task = asyncio.create_task(support_loop())
-
-
-@app.on_event("shutdown")
-async def stop_customer_support_worker() -> None:
-    task = getattr(app.state, "customer_support_task", None)
-    if task:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+# Customer support runs only in the independent scheduled Render job.

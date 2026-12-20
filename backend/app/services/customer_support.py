@@ -188,44 +188,49 @@ async def send_digest(gmail):
         await asyncio.to_thread(set_state, key, "sent")
         await asyncio.to_thread(set_state, "digest_health", "sent")
 
-async def digest_loop():
-    gmail = None
-    while True:
+async def run_once():
+    """One bounded scheduled invocation; never start OS background services."""
+    current = mode()
+    if current not in {"off", "test", "live"}:
+        raise ValueError("invalid support mode")
+    if current == "off":
+        if os.getenv("DATABASE_URL"):
+            await asyncio.to_thread(set_state, "worker_mode", "off")
+            await asyncio.to_thread(set_state, "worker_health", "disabled")
+        log.info("support_cron_disabled")
+        return
+    if not os.getenv("DATABASE_URL"):
+        raise ValueError("DATABASE_URL required for support cron")
+    start_at()
+    if current == "live" and not os.getenv("SUPPORT_DIGEST_TO"):
+        raise ValueError("missing digest recipient")
+    await asyncio.to_thread(set_state, "worker_mode", current)
+    await asyncio.to_thread(set_state, "worker_health", "running")
+    await asyncio.to_thread(recover_interrupted)
+    failed = False
+    # Send the daily summary before polling so a slow mailbox cannot delay it.
+    if current == "live":
         try:
-            if gmail is None: gmail = Gmail(os.environ["SUPPORT_GMAIL_ADDRESS"])
-            await send_digest(gmail)
+            gmail = Gmail(os.environ["SUPPORT_GMAIL_ADDRESS"])
+            await asyncio.wait_for(send_digest(gmail), timeout=45)
         except Exception:
+            failed = True
             log.warning("customer_support_digest_unavailable")
             await asyncio.to_thread(set_state, "digest_health", "send_failed")
-        await asyncio.sleep(60)
+    for provider, maker, env in [("zoho", Zoho, "SUPPORT_ZOHO_ADDRESS"), ("gmail", Gmail, "SUPPORT_GMAIL_ADDRESS")]:
+        try:
+            await asyncio.wait_for(poll(maker(os.environ[env])), timeout=90)
+            await asyncio.to_thread(set_state, "health_"+provider, "ok")
+        except Exception:
+            failed = True
+            log.warning("customer_support_mailbox_unavailable provider=%s", provider)
+            await asyncio.to_thread(set_state, "health_"+provider, "poll_failed")
+    await asyncio.to_thread(set_state, "worker_health", "degraded" if failed else "ok")
+    log.info("support_cron_complete mode=%s status=%s", current, "degraded" if failed else "ok")
+    if failed:
+        raise RuntimeError("one or more support tasks failed")
 
-async def inbox_loop():
-    # No expensive work or mail requests in default mode.
-    if mode() not in {"test", "live"}: return
-    try:
-        start_at()
-        if mode()=="live" and not os.getenv("SUPPORT_DIGEST_TO"): raise ValueError("missing digest recipient")
-    except Exception:
-        log.error("customer_support_disabled_invalid_configuration"); return
-    mailboxes = {}
-    while True:
-        await asyncio.to_thread(recover_interrupted)
-        for provider, maker, env in [("zoho", Zoho, "SUPPORT_ZOHO_ADDRESS"), ("gmail", Gmail, "SUPPORT_GMAIL_ADDRESS")]:
-            try:
-                if provider not in mailboxes: mailboxes[provider] = maker(os.environ[env])
-                await poll(mailboxes[provider])
-                await asyncio.to_thread(set_state, "health_"+provider, "ok")
-            except Exception:
-                log.warning("customer_support_mailbox_unavailable provider=%s", provider)
-                await asyncio.to_thread(set_state, "health_"+provider, "poll_failed")
-        await asyncio.sleep(120)
 
-async def support_loop():
-    if mode() not in {"test", "live"}: return
-    try:
-        start_at()
-        if mode()=="live" and not os.getenv("SUPPORT_DIGEST_TO"): raise ValueError("missing digest recipient")
-    except Exception:
-        log.error("customer_support_disabled_invalid_configuration"); return
-    if mode()=="live": await asyncio.gather(inbox_loop(), digest_loop())
-    else: await inbox_loop()
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(run_once())

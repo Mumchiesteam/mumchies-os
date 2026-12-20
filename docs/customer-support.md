@@ -4,7 +4,7 @@ This optional module provides a touchless routine order-status response, an OS e
 
 ## Onboarding (secure administrator steps)
 
-Use **Render secret environment variables**, never GitHub, chat, or checked-in .env files. Authorize separate OAuth clients for the exact two business mailbox identities. The ChatGPT Gmail connector is not a production OAuth credential for this service.
+Use **Render secret environment variables on the independent cron service**, never GitHub, chat, or checked-in .env files. Authorize separate OAuth clients for the exact two business mailbox identities. The ChatGPT Gmail connector is not a production OAuth credential for this service.
 
 - Zoho Mail: register a Zoho API client in the mailbox's data center. Grant `ZohoMail.accounts.READ,ZohoMail.folders.READ,ZohoMail.messages.READ,ZohoMail.messages.CREATE`. Obtain an offline refresh token securely using Zoho's OAuth flow, and identify the account and Inbox IDs from the authorized account/folders endpoints. Verify the authenticated account and inbox match; the implementation fails closed on mismatch.
 - Gmail: enable Gmail API in an authorized Google Cloud project. Create an OAuth client, authorize the business Gmail account using `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/gmail.send`, and configure a durable offline refresh token. A Google OAuth app in testing can have short-lived refresh tokens; resolve applicable consent/app verification requirements before unattended production use.
@@ -30,7 +30,7 @@ Use **Render secret environment variables**, never GitHub, chat, or checked-in .
 | SUPPORT_DIGEST_TO | Authorized internal email recipient |
 | SUPPORT_OS_URL | Current OS website URL |
 
-Production enablement: deploy with mode off first; verify schema migration and authenticated Customer Support page. Set credentials and a forward-looking start time; use test mode and controlled customer support examples from test order email addresses, verify identity, Shopify query, tracking, escalation queue and mailbox health. **Do not enable live until these end-to-end smoke tests pass.** When starting live, set a new activation timestamp so test/historical mail will not be processed again. No recurring approval of routine replies is needed in live mode. A separate worker runs digest once per IST date at or shortly after 09:00, with one-minute checks and catch-up after downtime. The support poll runs approximately every two minutes, processing both mailboxes independently.
+Production enablement: deploy with mode off first; verify schema migration and authenticated Customer Support page. Set credentials and a forward-looking start time; use test mode and controlled customer support examples from test order email addresses, verify identity, Shopify query, tracking, escalation queue and mailbox health. **Do not enable live until these end-to-end smoke tests pass.** When starting live, set a new activation timestamp so test/historical mail will not be processed again. No recurring approval of routine replies is needed in live mode. The independent Render cron (`*/5 * * * *`, Singapore, command `python -m app.services.customer_support`, root `backend`) processes both mailboxes and checks the digest once per invocation, at or after 09:00 IST. It exits after each invocation, and its queue and worker status are persisted in Postgres. It requires the same `DATABASE_URL` and Shopify credentials as OS, configured securely on the cron, not on the web service. The API never polls or sends. A stale heartbeat is shown after 15 minutes. Render, database and provider availability are still dependencies.
 
 ## Safety & limitations
 
@@ -40,7 +40,7 @@ Production enablement: deploy with mode off first; verify schema migration and a
 - A cross-inbox RFC Message-ID fingerprint and persistent send claim prevent repeat sends. A provider timeout/ambiguous response or interrupted send is escalated, not blindly retried. Staff should check the original mailbox Sent folder before following up on uncertain sends.
 - Queue visible to authenticated owner/admin only; staff review the displayed email excerpt and resolve by recording notes after responding in the original mailbox. No automatic refund, cancellation, address edit, or order mutation is executed. The digest contains counts, reasons, source mailbox and verified order references, but no customer email or email body.
 - Initial operational thresholds (3 days unfulfilled / 14 days undelivered) are conservative defaults, not delivery SLAs. Confirm against real operational timing.
-- No extra paid service or LLM is introduced. Gmail OAuth and Zoho API availability must be verified with the account's own plan and settings.
+- The cron is billed by active compute time with a monthly minimum; no extra LLM is introduced. Gmail OAuth and Zoho API availability must be verified with the account's own plan and settings.
 
 ## Testing
 

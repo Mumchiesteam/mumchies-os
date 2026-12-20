@@ -41,6 +41,23 @@ class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             return [(r.status,r.reason,r.order_number) for r in db.scalars(select(SupportMessage)).all()]
 
+    async def test_cron_off_has_no_provider_calls(self):
+        with patch.dict(os.environ,{"SUPPORT_MODE":"off"},clear=True),patch.object(worker,"poll",new=AsyncMock()) as poll,patch.object(worker,"send_digest",new=AsyncMock()) as digest:
+            await worker.run_once()
+            poll.assert_not_awaited()
+            digest.assert_not_awaited()
+
+    async def test_cron_runs_once_and_isolates_mailbox_failure(self):
+        env={"SUPPORT_MODE":"test","DATABASE_URL":"sqlite://","SUPPORT_START_AT":"2026-12-20T00:00:00Z","SUPPORT_ZOHO_ADDRESS":"zoho@example.org","SUPPORT_GMAIL_ADDRESS":"gmail@example.org"}
+        with patch.dict(os.environ,env),patch.object(worker,"Zoho",return_value="zoho"),patch.object(worker,"Gmail",return_value="gmail"),patch.object(worker,"poll",new=AsyncMock(side_effect=[RuntimeError(),None])) as poll,patch.object(worker,"send_digest",new=AsyncMock()) as digest:
+            with self.assertRaises(RuntimeError):
+                await worker.run_once()
+            self.assertEqual(poll.await_count,2)
+            digest.assert_not_awaited()
+            self.assertEqual(worker.get_state("worker_mode"),"test")
+            self.assertEqual(worker.get_state("worker_health"),"degraded")
+            self.assertEqual(worker.get_state("health_gmail"),"ok")
+
     async def test_verified_lookup_shopify_only(self):
         service=AsyncMock()
         service.graphql.return_value={"orders":{"nodes":[fulfilled()],"pageInfo":{"hasNextPage":False}}}
