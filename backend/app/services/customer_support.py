@@ -143,7 +143,7 @@ async def lookup_contact_candidate(service, email, phones, names, numbers):
         return None
     terms = ["customer_id:" + customer_id.rsplit("/",1)[1]]
     if numbers:
-        terms.append("name:" + quote_search("#" + numbers[0]))
+        terms.append("(name:" + quote_search("#" + numbers[0]) + " OR name:" + quote_search(numbers[0]) + ")")
     else:
         terms.append("created_at:>=" + (now()-timedelta(days=30)).date().isoformat())
     rows, incomplete = read_connection(await service.graphql(CANDIDATE_QUERY, {"query":" AND ".join(terms)}), "orders")
@@ -159,9 +159,9 @@ async def lookup_contact_candidate(service, email, phones, names, numbers):
     if len(selected) > 1 and len(selected) == len(verified) and not numbers:
         return ask_order_number()
     if len(selected) == 1:
-        number = str(selected[0].get("name",""))
-        if re.fullmatch(r"#[0-9]{4,10}", number):
-            return Decision("escalate", "contact_match_requires_email_verification", number)
+        number = str(selected[0].get("name","")).strip()
+        if re.fullmatch(r"#?[0-9]{4,10}", number):
+            return Decision("escalate", "contact_match_requires_email_verification", "#" + number.lstrip("#"))
     return None
 
 async def shopify_decision(email):
@@ -174,7 +174,7 @@ async def shopify_decision(email):
     query = HINT_QUERY if (phones or names) and not numbers else QUERY
     terms = ["email:" + quote_search(email.sender)]
     if numbers:
-        terms.append("name:" + quote_search("#" + numbers[0]))
+        terms.append("(name:" + quote_search("#" + numbers[0]) + " OR name:" + quote_search(numbers[0]) + ")")
     else:
         terms.append("created_at:>=" + (now()-timedelta(days=60)).date().isoformat())
     try:
