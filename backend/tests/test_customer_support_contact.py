@@ -145,3 +145,9 @@ class ContactLookupTests(unittest.IsolatedAsyncioTestCase):
         mail=message(subject="Delivery status",body="9876543210\nThanks,\nAnother Person")
         decision,_=await self.run_lookup(mail,[reply([row])])
         self.assertEqual(decision.order_number,"#333123")
+
+    async def test_order_without_hash_prefix(self):
+        row=order(333123);row["name"]="333123"
+        decision,service=await self.run_lookup(message(),[reply([row])])
+        self.assertEqual((decision.reason,decision.order_number),("verified_shopify_status","#333123"))
+        self.assertIn('name:"333123"',service.graphql.call_args.args[1]["query"])

@@ -271,8 +271,9 @@ def decide(email, order, now=None):
     reason = precheck(email)
     if reason: return reason
     if not order: return Decision("escalate", "order_not_uniquely_verified")
-    number = str(order.get("name") or "")
-    if not re.fullmatch(r"#[0-9]{4,10}", number): return Decision("escalate", "unrecognized_order_name")
+    number = str(order.get("name") or "").strip()
+    if not re.fullmatch(r"#?[0-9]{4,10}", number): return Decision("escalate", "unrecognized_order_name")
+    number = "#" + number.lstrip("#")
     if str(order.get("email") or "").casefold() != email.sender:
         return Decision("escalate", "sender_does_not_match")
     now = now or datetime.now(timezone.utc)
