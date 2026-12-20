@@ -13,10 +13,15 @@ from html.parser import HTMLParser
 import re
 from urllib.parse import urlsplit
 
-ORDER_RE = re.compile(r"(?:\border\s*(?:number|no\.?|id|#)?\s*#?\s*|(?<!\w)#)([0-9]{4,10})\b", re.I)
+ORDER_RE = re.compile(r"(?:\border\s*(?:number|no\.?|id|ref(?:erence)?\.?)?\s*[:=-]?\s*#?\s*|(?<!\w)#)([0-9]{4,10})\b", re.I)
+# A standalone six-digit Mumchies order number is a weaker hint, never a credential.
+BARE_ORDER_RE = re.compile(r"(?<![\w#./+\-])([0-9]{6})(?![\w./\-])")
+NON_ORDER_CONTEXT = re.compile(r"(?:pin\s*code|postal\s*code|zip\s*code|otp|awb|tracking(?:\s+(?:number|id|no\.?))?|invoice(?:\s+(?:number|no\.?))?|rs\.?|inr|₹|amount)\s*[:=#-]?\s*$", re.I)
 ROUTINE_RE = re.compile(r"\b(?:where (?:is|are) (?:my|the) (?:order|parcel|package)|order (?:status|update)|shipping update|where.s my order|tracking (?:link|number|details|status)|track (?:my|the) order|when (?:will|can|is).{0,45}(?:deliver|arrive|receive|ship|dispatch)|(?:order|parcel|package).{0,35}(?:not (?:yet )?(?:shipped|dispatched)|status)|delivery (?:date|status|update)|(?:not received|haven't received|have not received|still waiting for).{0,25}(?:my )?(?:order|parcel|package)|(?:whereabouts|status) of (?:my|the) order)\b", re.I)
+ROUTINE_EXTRA_RE = re.compile(r"\b(?:delivery\s*(?:\?|please|when|expected)|(?:expected|estimated|tentative)\s+(?:delivery|arrival|dispatch)|(?:please|kindly|can you|could you)\s+(?:share|send|provide|tell|confirm|check|update|track).{0,40}(?:status|tracking|delivery|dispatch|shipment|order|parcel)|(?:status|tracking|delivery|dispatch|shipment)\s*(?:\?|please|pls|plz)|(?:order|parcel|package).{0,45}(?:not (?:arrived|delivered|received|reached)|yet to (?:arrive|be delivered)|still (?:not|waiting|pending)|when|kab)|(?:kab|kahan|kaha).{0,35}(?:order|delivery|parcel|aayeg[ai]|ayeg[ai]|mile[gG][ai])|(?:order|parcel|delivery).{0,35}(?:kab|kahan|kaha|nahi mila|nahi aaya)|track(?:ing)?\s*(?:my|the)?\s*(?:parcel|package|shipment)|(?:when|how soon).{0,40}(?:get|reach|delivered|arrive|receive)|(?:delivery|shipping|order)\s+information|(?:not yet|still not)\s+(?:received|delivered))\b", re.I)
+ROUTINE_HINDI_RE = re.compile(r"(?:ऑर्डर|पार्सल|डिलीवरी).{0,35}(?:कब|कहाँ|कहां|नहीं मिला|नहीं आया|स्टेटस|ट्रैकिंग)|(?:कब|कहाँ|कहां).{0,35}(?:ऑर्डर|पार्सल|डिलीवरी)")
 EXCEPTION_RE = re.compile(r"\b(?:refund|cancel|chargeback|fraud|damag\w*|broken|spoilt|spoiled|stale|allerg\w*|sick|wrong|missing (?:item|product)|reschedul\w*|do not deliver|change (?:my |the )?(?:phone|mobile|name)|not my order|short (?:of|quantity)|change (?:my |the )?address|return|replace|replacement|complain\w*|disappoint\w*|angry|urgent|scam|legal|delivered but|marked as delivered|delivery (?:failed|attempt)|rto|not happy|not provided|payment (?:failed|deducted)|duplicate|charge[ds]? twice)\b", re.I)
-AMENDMENT_RE = re.compile(r"\b(?:(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|replac\w*|alter\w*|wrong|incorrect|new).{0,65}\b(?:address|phone|mobile|contact number|pin code|pincode)|(?:address|phone|mobile|contact number|pin code|pincode).{0,65}\b(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|wrong|incorrect))\b", re.I | re.S)
+AMENDMENT_RE = re.compile(r"\b(?:(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|replac\w*|alter\w*)\s+(?:(?:my|our|the|registered|shipping|delivery|billing|contact|order|customer|old|new|incorrect|wrong)\s+){0,6}(?:address|phone|mobile|contact number|pin code|pincode)|(?:wrong|incorrect)\s+(?:(?:shipping|delivery|registered|billing)\s+)?(?:address|phone|mobile|contact number|pin code|pincode)|(?:address|phone(?: number)?|mobile(?: number)?|contact number|pin code|pincode)\s+(?:(?:is|was|needs? to be|should be|must be|has to be)\s+)?(?:chang\w*|updat\w*|corrected|amend\w*|modif\w*|edit\w*|wrong|incorrect))\b", re.I)
 SUPPORT_RE = re.compile(r"\b(?:order|parcel|package|delivery|tracking|laddu|mumchies|refund|product|dispatch|shipment|cancel|complaint)\b", re.I)
 EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 TRUSTED_AUTH = {"gmail": {"mx.google.com"}, "zoho": {"mx.zoho.com", "mx.zoho.in", "mx.zoho.eu", "mx.zohomail.com", "mx.zohomail.in"}}
@@ -108,32 +113,50 @@ def precheck(email):
     text = email.subject + "\n" + email.body
     if email.automatic:
         return Decision("ignore", "automated_or_bulk")
-    if email.provider == "gmail" and not (SUPPORT_RE.search(text) or AMENDMENT_RE.search(text)):
+    if email.provider == "gmail" and not (SUPPORT_RE.search(text) or AMENDMENT_RE.search(text) or routine(text)):
         return Decision("ignore", "not_customer_support")
     if not email.authenticated or not email.direct:
         return Decision("escalate", "sender_verification")
     if email.attachment:
         return Decision("escalate", "attachment")
-    if AMENDMENT_RE.search(text):
+    if AMENDMENT_RE.search(email.subject) or AMENDMENT_RE.search(email.body):
         if email.has_prior_thread:
             return Decision("escalate", "contact_amendment_requested")
         return Decision("send_escalate", "contact_amendment_requested", "",
             "Hi,\n\nThanks for reaching out to Mumchies! We have received your request to update your order contact or delivery details and have passed it to our team for review. Please note that changes are not confirmed and may not be possible once an order has been dispatched. If you have not already provided it, please reply with your order number.\n\nWarm regards,\nTeam Mumchies")
-    if EXCEPTION_RE.search(text):
+    if EXCEPTION_RE.search(text) or re.search(r"(?:रद्द|कैंसल|रिफंड|वापस|खराब|गलत|टूटा|पैसे वापस|बदलना)", text):
         return Decision("escalate", "complaint_or_action_requested")
     if email.has_prior_thread:
         return Decision("escalate", "customer_follow_up")
-    if not ROUTINE_RE.search(text):
+    if not routine(text):
         return Decision("escalate", "unclassified")
     return None
 
-def order_numbers(email):
+def routine(text):
+    return bool(ROUTINE_RE.search(text) or ROUTINE_EXTRA_RE.search(text) or ROUTINE_HINDI_RE.search(text))
+
+def explicit_order_numbers(email):
     return sorted(set(ORDER_RE.findall(email.subject + "\n" + email.body)))
 
-# Only explicit contact details or common signature formats are used as hints.
+def order_numbers(email):
+    explicit = explicit_order_numbers(email)
+    if explicit:
+        return explicit
+    text = email.subject + "\n" + email.body
+    if not routine(text):
+        return []
+    # Bare six-digit references are tried only in a status inquiry. Exclude common non-order IDs.
+    text = PHONE_ANY.sub(" ", text)
+    candidates = {m.group(1) for m in BARE_ORDER_RE.finditer(text)
+        if not NON_ORDER_CONTEXT.search(text[max(0,m.start()-45):m.start()])}
+    return sorted(candidates) if len(candidates) == 1 else []
+
+
+# Contact details anywhere in the new subject/body are treated as lookup hints.
 # A name or phone number is never treated as proof of mailbox ownership.
 PHONE_PATTERN = r"(?:\+91[\s-]*|91[\s-]*|0[\s-]*)?[6-9](?:[\s-]?\d){9}"
 PHONE_LABEL = re.compile(r"\b(?:mobile|phone|contact|whatsapp)(?:\s+(?:number|no\.?))?\s*(?:is\s+|[:=\-]\s*)?(" + PHONE_PATTERN + r")(?![\d\s-]*\d)", re.I)
+PHONE_ANY = re.compile(r"(?<![\w+])(" + r"(?:\+91[ .-]*|91[ .-]*|0[ .-]*)?(?:[6-9]\d{9}|[6-9]\d{4}[ .-]\d{5}|[6-9]\d{2}[ .-]\d{3}[ .-]\d{4}|[6-9]\d{3}[ .-]\d{3}[ .-]\d{3})" + r")(?!\w|[ .-]?\d)")
 PHONE_LINE = re.compile(r"^\s*(" + PHONE_PATTERN + r")\s*$", re.M)
 NAME_LABEL = re.compile(r"(?:^|\b)(?:my name is|customer name|registered name|name on (?:the )?order)\s*[:=\-]?\s*([^\n,.;!?]{2,80})", re.I | re.M)
 NAME_LINE = re.compile(r"^\s*name\s*[:=\-]\s*([^\n,.;!?]{2,80})\s*$", re.I | re.M)
@@ -157,7 +180,11 @@ def normalize_name(value):
 
 def contact_hints(email):
     text = email.subject + "\n" + email.body
-    phones = {normalize_phone(m.group(1)) for rule in (PHONE_LABEL, PHONE_LINE) for m in rule.finditer(text)}
+    # Do not mistake explicitly labeled order IDs, AWBs, or tracking numbers for phones.
+    phone_text = ORDER_RE.sub(" ", text)
+    phones = {normalize_phone(m.group(1)) for rule in (PHONE_LABEL, PHONE_LINE, PHONE_ANY)
+              for m in rule.finditer(phone_text)
+              if not NON_ORDER_CONTEXT.search(phone_text[max(0,m.start()-45):m.start()])}
     names = {normalize_name(re.split(r"\s+(?:and\s+)?(?:phone|mobile|contact|whatsapp|order)\b",m.group(1),maxsplit=1,flags=re.I)[0]) for rule in (NAME_LABEL, NAME_LINE, SIGNATURE) for m in rule.finditer(text)}
     return sorted(phones - {""}), sorted(names - {""})
 
@@ -177,7 +204,17 @@ def eligible_orders(email, rows):
         return exact
     phones, names = contact_hints(email)
     if phones or names:
-        exact = [row for row in exact if order_contact_match(row, phones, names)]
+        # Prefer matches to the phone; a name in a signature may not be the recipient.
+        if phones:
+            matched = [row for row in exact if any(order_contact_match(row, [phone], []) for phone in phones)]
+            if matched:
+                exact = matched
+            else:
+                return []
+        if names and len(exact) > 1:
+            matched = [row for row in exact if any(order_contact_match(row, [], [name]) for name in names)]
+            if matched:
+                exact = matched
     return exact
 
 def pending_orders(rows, now):
