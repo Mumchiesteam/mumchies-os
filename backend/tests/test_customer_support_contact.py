@@ -107,3 +107,41 @@ class ContactLookupTests(unittest.IsolatedAsyncioTestCase):
         row=order(333123);row["phone"]="+919876543210"
         decision,_=await self.run_lookup(clarified,[reply([row])])
         self.assertEqual(decision.order_number,"#333123")
+
+    async def test_unlabelled_phone_in_subject_and_body(self):
+        for subject,body in [
+            ("Delivery status 9876543210","Please help"),
+            ("Order update","Please check, 98765 43210 is the number."),
+            ("When will I get my parcel?","You can reach me at +91-98765-43210.")]:
+            mail=message(subject=subject,body=body)
+            self.assertEqual(contact_hints(mail)[0],["+919876543210"])
+            row=order(333123); row["phone"]="+919876543210"
+            decision,_=await self.run_lookup(mail,[reply([row])])
+            self.assertEqual(decision.order_number,"#333123")
+
+    async def test_unlabelled_order_number_and_order_colon(self):
+        for subject,body in [("333123 - delivery status","Please help"),("Order: 333123","When will I receive?"),("Where is my order?","333123 please check")]:
+            mail=message(subject=subject,body=body)
+            decision,service=await self.run_lookup(mail,[reply([order(333123)])])
+            self.assertEqual(decision.order_number,"#333123")
+            self.assertIn('name:"#333123"',service.graphql.call_args.args[1]["query"])
+
+    async def test_hinglish_status_request(self):
+        decision,_=await self.run_lookup(message(subject="Order kab aayega?",body="9876543210"),[reply([dict(order(333123),phone="+919876543210")])])
+        self.assertEqual(decision.order_number,"#333123")
+
+    async def test_order_update_with_phone_is_not_amendment(self):
+        decision,_=await self.run_lookup(message(subject="Order update",body="My phone number is 9876543210"),[reply([dict(order(333123),phone="+919876543210")])])
+        self.assertEqual(decision.reason,"verified_shopify_status")
+
+    def test_awb_and_pin_are_not_contact_or_order_hints(self):
+        from app.services.customer_support_policy import order_numbers
+        mail=message(subject="Where is my order?",body="AWB: 9876543210, PIN code: 560076")
+        self.assertEqual(contact_hints(mail)[0],[])
+        self.assertEqual(order_numbers(mail),[])
+
+    async def test_signature_name_does_not_override_verified_phone(self):
+        row=order(333123);row["shippingAddress"]={"name":"Recipient Person","phone":"+919876543210"}
+        mail=message(subject="Delivery status",body="9876543210\nThanks,\nAnother Person")
+        decision,_=await self.run_lookup(mail,[reply([row])])
+        self.assertEqual(decision.order_number,"#333123")
