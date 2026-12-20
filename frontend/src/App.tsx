@@ -1052,20 +1052,27 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
+  const visiblePages = navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner') && (item !== 'Customer Support' || ['owner','admin'].includes(authUser?.role || '')))
+  const openPage = (item: typeof navItems[number]) => {
+    if (item === 'Reports') return navigateReports('/reports')
+    if (window.location.pathname.startsWith('/reports')) window.history.pushState({}, '', '/')
+    setActivePage(item)
+  }
+
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1800px] items-center gap-4 px-4 py-4 lg:px-6">
+        <div className="mx-auto flex max-w-[1800px] items-center gap-2 px-4 py-2 md:gap-4 md:py-4 lg:px-6">
           <div className="flex items-center gap-3">
             <img src="/mumchies-logo.png" alt="Mumchies" className="h-10 w-auto object-contain" />
-            <div>
+            <div className="hidden md:block">
               <p className="text-xs font-bold uppercase tracking-[.14em] text-slate-400">Mumchies OS</p>
               <h1 className="text-lg font-bold tracking-tight">Operations Console</h1>
             </div>
           </div>
           <nav className="ml-2 hidden flex-1 gap-2 overflow-x-auto md:flex">
-            {navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner') && (item !== 'Customer Support' || ['owner','admin'].includes(authUser?.role || ''))).map(item => (
-              <button key={item} onClick={() => { if (item === 'Reports') navigateReports('/reports'); else { if (window.location.pathname.startsWith('/reports')) window.history.pushState({}, '', '/'); setActivePage(item) } }} className={`whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ${item === activePage ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{item}</button>
+            {visiblePages.map(item => (
+              <button key={item} onClick={() => { openPage(item) }} className={`whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ${item === activePage ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{item}</button>
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-2">
@@ -1074,6 +1081,19 @@ function App() {
             <button onClick={() => void logout()} className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">Log out</button>
           </div>
         </div>
+        <label className="flex items-center gap-3 px-4 pb-2 text-sm font-semibold md:hidden">
+          ☰ Menu
+          <select
+            className="h-11 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 text-base"
+            value={activePage}
+            onChange={event => {
+              const page = visiblePages.find(item => item === event.currentTarget.value)
+              if (page) openPage(page)
+            }}
+          >
+            {visiblePages.map(item => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </label>
       </header>
 
       <main className="mx-auto max-w-[1800px] px-4 py-5 lg:px-6">
