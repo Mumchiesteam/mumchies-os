@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 ORDER_RE = re.compile(r"(?:\border\s*(?:number|no\.?|id|#)?\s*#?\s*|(?<!\w)#)([0-9]{4,10})\b", re.I)
 ROUTINE_RE = re.compile(r"\b(?:where (?:is|are) (?:my|the) (?:order|parcel|package)|order (?:status|update)|shipping update|where.s my order|tracking (?:link|number|details|status)|track (?:my|the) order|when (?:will|can|is).{0,45}(?:deliver|arrive|receive|ship|dispatch)|(?:order|parcel|package).{0,35}(?:not (?:yet )?(?:shipped|dispatched)|status)|delivery (?:date|status|update)|(?:not received|haven't received|have not received|still waiting for).{0,25}(?:my )?(?:order|parcel|package)|(?:whereabouts|status) of (?:my|the) order)\b", re.I)
 EXCEPTION_RE = re.compile(r"\b(?:refund|cancel|chargeback|fraud|damag\w*|broken|spoilt|spoiled|stale|allerg\w*|sick|wrong|missing (?:item|product)|reschedul\w*|do not deliver|change (?:my |the )?(?:phone|mobile|name)|not my order|short (?:of|quantity)|change (?:my |the )?address|return|replace|replacement|complain\w*|disappoint\w*|angry|urgent|scam|legal|delivered but|marked as delivered|delivery (?:failed|attempt)|rto|not happy|not provided|payment (?:failed|deducted)|duplicate|charge[ds]? twice)\b", re.I)
+AMENDMENT_RE = re.compile(r"\b(?:(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|replac\w*|alter\w*|wrong|incorrect|new).{0,65}\b(?:address|phone|mobile|contact number|pin code|pincode)|(?:address|phone|mobile|contact number|pin code|pincode).{0,65}\b(?:chang\w*|updat\w*|correct\w*|amend\w*|modif\w*|edit\w*|wrong|incorrect))\b", re.I | re.S)
 SUPPORT_RE = re.compile(r"\b(?:order|parcel|package|delivery|tracking|laddu|mumchies|refund|product|dispatch|shipment|cancel|complaint)\b", re.I)
 EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 TRUSTED_AUTH = {"gmail": {"mx.google.com"}, "zoho": {"mx.zoho.com", "mx.zoho.in", "mx.zoho.eu", "mx.zohomail.com", "mx.zohomail.in"}}
@@ -107,12 +108,17 @@ def precheck(email):
     text = email.subject + "\n" + email.body
     if email.automatic:
         return Decision("ignore", "automated_or_bulk")
-    if email.provider == "gmail" and not SUPPORT_RE.search(text):
+    if email.provider == "gmail" and not (SUPPORT_RE.search(text) or AMENDMENT_RE.search(text)):
         return Decision("ignore", "not_customer_support")
     if not email.authenticated or not email.direct:
         return Decision("escalate", "sender_verification")
     if email.attachment:
         return Decision("escalate", "attachment")
+    if AMENDMENT_RE.search(text):
+        if email.has_prior_thread:
+            return Decision("escalate", "contact_amendment_requested")
+        return Decision("send_escalate", "contact_amendment_requested", "",
+            "Hi,\n\nThanks for reaching out to Mumchies! We have received your request to update your order contact or delivery details and have passed it to our team for review. Please note that changes are not confirmed and may not be possible once an order has been dispatched. If you have not already provided it, please reply with your order number.\n\nWarm regards,\nTeam Mumchies")
     if EXCEPTION_RE.search(text):
         return Decision("escalate", "complaint_or_action_requested")
     if email.has_prior_thread:
@@ -124,13 +130,89 @@ def precheck(email):
 def order_numbers(email):
     return sorted(set(ORDER_RE.findall(email.subject + "\n" + email.body)))
 
-def pick_order(email, rows, has_next):
+# Only explicit contact details or common signature formats are used as hints.
+# A name or phone number is never treated as proof of mailbox ownership.
+PHONE_PATTERN = r"(?:\+91[\s-]*|91[\s-]*|0[\s-]*)?[6-9](?:[\s-]?\d){9}"
+PHONE_LABEL = re.compile(r"\b(?:mobile|phone|contact|whatsapp)(?:\s+(?:number|no\.?))?\s*(?:is\s+|[:=\-]\s*)?(" + PHONE_PATTERN + r")(?![\d\s-]*\d)", re.I)
+PHONE_LINE = re.compile(r"^\s*(" + PHONE_PATTERN + r")\s*$", re.M)
+NAME_LABEL = re.compile(r"(?:^|\b)(?:my name is|customer name|registered name|name on (?:the )?order)\s*[:=\-]?\s*([^\n,.;!?]{2,80})", re.I | re.M)
+NAME_LINE = re.compile(r"^\s*name\s*[:=\-]\s*([^\n,.;!?]{2,80})\s*$", re.I | re.M)
+SIGNATURE = re.compile(r"(?:^|\n)\s*(?:thanks|thank you|regards|warm regards|best regards|sincerely)[,!\s]*\n\s*([^\n,.;!?]{2,80})", re.I)
+
+def normalize_phone(value):
+    if not value or not re.fullmatch(r"[\d+\s().-]+", str(value)):
+        return ""
+    digits = re.sub(r"\D", "", str(value))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return "+91" + digits if re.fullmatch(r"[6-9]\d{9}", digits) else ""
+
+def normalize_name(value):
+    words = str(value or "").strip().split()
+    if not 2 <= len(words) <= 5 or any(not all(c.isalpha() or c in "'’-" for c in word) for word in words):
+        return ""
+    return " ".join(words).casefold()
+
+def contact_hints(email):
+    text = email.subject + "\n" + email.body
+    phones = {normalize_phone(m.group(1)) for rule in (PHONE_LABEL, PHONE_LINE) for m in rule.finditer(text)}
+    names = {normalize_name(re.split(r"\s+(?:and\s+)?(?:phone|mobile|contact|whatsapp|order)\b",m.group(1),maxsplit=1,flags=re.I)[0]) for rule in (NAME_LABEL, NAME_LINE, SIGNATURE) for m in rule.finditer(text)}
+    return sorted(phones - {""}), sorted(names - {""})
+
+def order_contact_match(order, phones, names):
+    addresses = [order.get("shippingAddress") or {}, order.get("billingAddress") or {}]
+    order_phones = {normalize_phone(order.get("phone"))} | {normalize_phone(a.get("phone")) for a in addresses}
+    order_names = {normalize_name(a.get("name")) for a in addresses}
+    return (not phones or set(phones).issubset(order_phones)) and (not names or set(names).issubset(order_names))
+
+def eligible_orders(email, rows):
     numbers = order_numbers(email)
     exact = [row for row in rows if str(row.get("email") or "").strip().casefold() == email.sender
              and (not numbers or str(row.get("name", "")).lstrip("#") in numbers)]
-    if has_next or len(numbers) > 1 or len(exact) != 1:
+    if len(numbers) > 1:
+        return []
+    if numbers:
+        return exact
+    phones, names = contact_hints(email)
+    if phones or names:
+        exact = [row for row in exact if order_contact_match(row, phones, names)]
+    return exact
+
+def pending_orders(rows, now):
+    pending = []
+    for row in rows:
+        created = _when(row.get("createdAt"))
+        if not created or not created.tzinfo or not now - timedelta(days=30) <= created <= now or row.get("cancelledAt"):
+            continue
+        fulfillments = [f for f in row.get("fulfillments", []) if f.get("status") != "CANCELLED"]
+        # Only a fully fulfilled order with all active shipments confirmed delivered is excluded.
+        if row.get("displayFulfillmentStatus") == "FULFILLED" and fulfillments and all(
+            f.get("displayStatus") == "DELIVERED" and f.get("status") == "SUCCESS" for f in fulfillments):
+            continue
+        pending.append(row)
+    return pending
+
+def pick_order(email, rows, has_next, now=None):
+    if has_next:
         return None
-    return exact[0]
+    exact = eligible_orders(email, rows)
+    if len(exact) == 1:
+        return exact[0]
+    if not order_numbers(email):
+        pending = pending_orders(exact, now or datetime.now(timezone.utc))
+        if len(pending) == 1:
+            return pending[0]
+    return None
+
+def ask_order_number():
+    return Decision("send", "clarify_order_number", "", 
+        "Hi,\n\nThanks for reaching out to Mumchies!\n\nCould you please reply with your order number (for example, #123456)? This will help us identify the correct order and share its latest tracking details.\n\nWarm regards,\nTeam Mumchies")
+
+def ask_order_details():
+    return Decision("send", "clarify_order_details", "",
+        "Hi,\n\nThanks for reaching out to Mumchies!\n\nWe could not identify your order from the information available. Could you please reply with your order number and/or the mobile number entered when placing your order? This will help us locate it and assist you.\n\nWarm regards,\nTeam Mumchies")
 
 def safe_url(value):
     if not isinstance(value, str) or len(value) > 1500: return ""
