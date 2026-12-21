@@ -17,7 +17,7 @@ ORDER_RE = re.compile(r"(?:\border\s*(?:number|no\.?|id|ref(?:erence)?\.?)?\s*[:
 # A standalone six-digit Mumchies order number is a weaker hint, never a credential.
 BARE_ORDER_RE = re.compile(r"(?<![\w#./+\-])([0-9]{6})(?![\w./\-])")
 NON_ORDER_CONTEXT = re.compile(r"(?:pin\s*code|postal\s*code|zip\s*code|otp|awb|tracking(?:\s+(?:number|id|no\.?))?|invoice(?:\s+(?:number|no\.?))?|rs\.?|inr|₹|amount)\s*[:=#-]?\s*$", re.I)
-ROUTINE_RE = re.compile(r"\b(?:where (?:is|are) (?:my|the) (?:order|parcel|package)|order (?:status|update)|shipping update|where.s my order|tracking (?:link|number|details|status)|track (?:my|the) order|when (?:will|can|is).{0,45}(?:deliver|arrive|receive|ship|dispatch)|(?:order|parcel|package).{0,35}(?:not (?:yet )?(?:shipped|dispatched)|status)|delivery (?:date|status|update)|(?:not received|haven't received|have not received|still waiting for).{0,25}(?:my )?(?:order|parcel|package)|(?:whereabouts|status) of (?:my|the) order)\b", re.I)
+ROUTINE_RE = re.compile(r"\b(?:(?:when|where)\s+is\s+(?:(?:the|my)\s+)?delivery\s+of\s+(?:(?:my|the)\s+)?order|where is order|where (?:is|are) (?:my|the) (?:order|parcel|package)|order (?:status|update)|shipping update|where.s my order|tracking (?:link|number|details|status)|track (?:my|the) order|when (?:will|can|is).{0,45}(?:deliver|arrive|receive|ship|dispatch)|(?:order|parcel|package).{0,35}(?:not (?:yet )?(?:shipped|dispatched)|status)|delivery (?:date|status|update)|(?:not received|haven't received|have not received|still waiting for).{0,25}(?:my )?(?:order|parcel|package)|(?:whereabouts|status) of (?:my|the) order)\b", re.I)
 ROUTINE_EXTRA_RE = re.compile(r"\b(?:delivery\s*(?:\?|please|when|expected)|(?:expected|estimated|tentative)\s+(?:delivery|arrival|dispatch)|(?:please|kindly|can you|could you)\s+(?:share|send|provide|tell|confirm|check|update|track).{0,40}(?:status|tracking|delivery|dispatch|shipment|order|parcel)|(?:status|tracking|delivery|dispatch|shipment)\s*(?:\?|please|pls|plz)|(?:order|parcel|package).{0,45}(?:not (?:arrived|delivered|received|reached)|yet to (?:arrive|be delivered)|still (?:not|waiting|pending)|when|kab)|(?:kab|kahan|kaha).{0,35}(?:order|delivery|parcel|aayeg[ai]|ayeg[ai]|mile[gG][ai])|(?:order|parcel|delivery).{0,35}(?:kab|kahan|kaha|nahi mila|nahi aaya)|track(?:ing)?\s*(?:my|the)?\s*(?:parcel|package|shipment)|(?:when|how soon).{0,40}(?:get|reach|delivered|arrive|receive)|(?:delivery|shipping|order)\s+information|(?:not yet|still not)\s+(?:received|delivered))\b", re.I)
 ROUTINE_HINDI_RE = re.compile(r"(?:ऑर्डर|पार्सल|डिलीवरी).{0,35}(?:कब|कहाँ|कहां|नहीं मिला|नहीं आया|स्टेटस|ट्रैकिंग)|(?:कब|कहाँ|कहां).{0,35}(?:ऑर्डर|पार्सल|डिलीवरी)")
 EXCEPTION_RE = re.compile(r"\b(?:refund|cancel|chargeback|fraud|damag\w*|broken|spoilt|spoiled|stale|allerg\w*|sick|wrong|missing (?:item|product)|reschedul\w*|do not deliver|change (?:my |the )?(?:phone|mobile|name)|not my order|short (?:of|quantity)|change (?:my |the )?address|return|replace|replacement|complain\w*|disappoint\w*|angry|urgent|scam|legal|delivered but|marked as delivered|delivery (?:failed|attempt)|rto|not happy|not provided|payment (?:failed|deducted)|duplicate|charge[ds]? twice)\b", re.I)
@@ -114,13 +114,31 @@ def parse_message(provider, remote_id, thread_id, raw, mailbox, received_at=None
                     message_id, references, authenticated, automatic, attachment, bool(direct),
                     bool(message.get("In-Reply-To") or message.get("References")), received_at)
 
+ORDER_HELP = re.compile(r"\bhow (?:to|can (?:i|we)|do (?:i|we)) (?:place (?:an? |another |a new )?order|order|reorder|buy)\b", re.I)
+DELIVERY_HELP = re.compile(r"\b(?:(?:how many (?:working )?days|how long|how much time).{0,40}\b(?:deliver(?:y|ed)?|ship(?:ping)?)|(?:delivery|shipping) (?:time|timeline|estimate)|(?:delivery|shipping).{0,20}how (?:long|many days))\b", re.I)
+EXISTING_ORDER = re.compile(r"\b(?:my order|our order|placed|ordered|paid|shipped|dispatched|tracking|track|delay(?:ed)?|late|still|received|haven't|missing|status|problem|issue|unable|cannot|can't|failed|not working|payment|change|cancel|refund|return|complaint|urgent|parcel|shipment|order id|order number)\b|\d{4,}", re.I)
+
+
+def shopping_help(text):
+    if EXISTING_ORDER.search(text):
+        return None
+    parts = []
+    if ORDER_HELP.search(text):
+        parts.append("Visit https://mumchies.com/, choose your product and quantity, and tap Add to cart. Proceed to checkout, enter your delivery details and select a payment method to place your order.")
+    if DELIVERY_HELP.search(text):
+        parts.append("Delivery across India usually takes 5–7 working days. Could you share your six-digit delivery PIN code? We’ll check whether we deliver to your area and the estimated delivery time.")
+    if parts:
+        reason = "ordering_and_delivery" if len(parts) == 2 else ("ordering_help" if ORDER_HELP.search(text) else "delivery_estimate")
+        return Decision("send", reason, "", "\n\n".join(["Hello,", *parts, "Warm regards,\nTeam Mumchies"]))
+
+
 def support_intent(email):
     text = email.subject + "\n" + email.body
     personal = bool(PERSONAL_RE.search(text))
     amendment = bool(AMENDMENT_RE.search(email.subject) or AMENDMENT_RE.search(email.body))
     if BUSINESS_RE.search(text) and not re.search(r"\b(?:my (?:order|parcel|package|refund)|(?:i|we) (?:placed|ordered|bought|purchased|paid for|received|have not received|haven.t received))\b", text, re.I):
         return "business"
-    if routine(text) or personal or amendment:
+    if routine(text) or personal or amendment or shopping_help(text):
         return "customer"
     if EXCEPTION_RE.search(text) and (SUPPORT_RE.search(text) or PRODUCT_RE.search(text) or re.search(r"\b(my|i|please|kindly)\b", text, re.I)):
         return "customer"
@@ -137,6 +155,8 @@ def customer_ack(reason, order_number=""):
         raise ValueError("use amendment_ack")
     if reason in {"shopify_data_unavailable", "incomplete_shopify_search", "missing_tracking_details", "missing_or_multiple_tracking", "delivery_exception", "unclear_fulfillment_status", "aged_undelivered_order", "unfulfilled_aged_order", "past_estimated_delivery", "partial_or_ambiguous_fulfillment", "unrecognized_order_name", "delivered_not_received", "cancelled_order"}:
         body = "We have received your order inquiry. Our team will review the latest information and get back to you. We don't have a confirmed update to share at the moment."
+    elif reason == "order_email_unverified":
+        body = "We received the order number, but couldn’t verify it with this email address. Please write to us from the email address used at checkout. If you can’t access it, reply here so our team can help verify your order."
     elif reason == "contact_match_requires_email_verification":
         body = "To protect your order information, please contact us from the email address used to place the order. Our team will also review your request."
     else:
@@ -185,6 +205,10 @@ def precheck(email):
         return Decision("escalate", "attachment")
     if EXCEPTION_RE.search(text) or re.search(r"(?:रद्द|कैंसल|रिफंड|वापस|खराब|गलत|टूटा|पैसे वापस|बदलना)", text):
         return Decision("escalate", "complaint_or_action_requested")
+    if not email.has_prior_thread:
+        answer = shopping_help(text)
+        if answer:
+            return answer
     if not routine(text):
         return Decision("escalate", "customer_follow_up" if email.has_prior_thread else "unclassified")
     if email.has_prior_thread:

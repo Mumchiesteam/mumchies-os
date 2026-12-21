@@ -224,7 +224,11 @@ async def shopify_decision(email):
             candidate = await lookup_contact_candidate(service, email, phones, names, numbers)
             if candidate:
                 return candidate
-        return Decision("escalate", "incomplete_shopify_search") if incomplete else ask_order_details()
+        if incomplete:
+            return Decision("escalate", "incomplete_shopify_search")
+        if numbers:
+            return Decision("escalate", "order_email_unverified")
+        return ask_order_details()
     except Exception:
         log.warning("support_shopify_lookup_failed")
         return Decision("escalate", "shopify_data_unavailable")

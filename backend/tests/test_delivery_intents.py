@@ -1,0 +1,45 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from test_customer_support_policy import message, fulfilled, NOW
+from app.services import customer_support as worker
+from app.services.customer_support_policy import precheck, customer_ack
+
+
+class DeliveryQueries(unittest.IsolatedAsyncioTestCase):
+    def test_shopping(self):
+        for provider in ("gmail", "zoho"):
+            for subject, body, expected in [
+                ("Order", "How many days to deliver to pune", "5–7 working days"),
+                ("How long does shipping take?", "", "PIN code"),
+                ("How to place order", "", "https://mumchies.com/"),
+                ("How can I place an order?", "", "Add to cart"),
+            ]:
+                result = precheck(message(subject, body, provider=provider))
+                self.assertEqual(result.action, "send")
+                self.assertIn(expected, result.reply)
+                self.assertNotIn("order number", result.reply)
+
+    def test_guards(self):
+        for opts in (dict(auth=False), dict(automatic=True), dict(prior=True), dict(attachment=True)):
+            self.assertNotEqual(precheck(message("How to place order", "", **opts)).action, "send")
+        for body in ("I need a refund", "I already ordered", "Cancel my order"):
+            self.assertNotEqual(precheck(message("How to place order", body)).action, "send")
+
+    async def test_delivery_subject(self):
+        for word, number in (("When", "332877"), ("Where", "332880")):
+            email = message(f"{word} is the delivery of order {number}", "")
+            row = dict(fulfilled(), name="#" + number)
+            with patch.object(worker, "now", return_value=NOW), patch.object(worker, "ShopifyService") as service:
+                request = service.return_value.graphql = AsyncMock()
+                for rows in ([row], [], [dict(row, email="other@example.com")]):
+                    request.return_value = {"orders": {"nodes": rows, "pageInfo": {"hasNextPage": False}}}
+                    result = await worker.shopify_decision(email)
+                    self.assertIn(number, request.call_args.args[1]["query"])
+                    if rows == [row]:
+                        self.assertIn("AWB1234", result.reply)
+                    else:
+                        self.assertEqual(result.reason, "order_email_unverified")
+                        reply = customer_ack(result.reason).reply
+                        self.assertIn("used at checkout", reply)
+                        self.assertNotIn("AWB1234", reply)
