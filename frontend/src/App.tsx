@@ -1052,7 +1052,7 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
-  const visiblePages = navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner') && (item !== 'Customer Support' || ['owner','admin'].includes(authUser?.role || '')))
+  const visiblePages = navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner'))
   const openPage = (item: typeof navItems[number]) => {
     if (item === 'Reports') return navigateReports('/reports')
     if (window.location.pathname.startsWith('/reports')) window.history.pushState({}, '', '/')
@@ -1110,7 +1110,7 @@ function App() {
         {activePage === 'Settings' && authUser?.role === 'owner' && <UsersPage />}
         {activePage === 'Checkout Recovery' && <CheckoutRecovery canImport={['owner','admin'].includes(authUser?.role || '')} />}
         {activePage === 'NDR' && <NDRPage />}
-        {activePage === 'Customer Support' && ['owner','admin'].includes(authUser?.role || '') && <CustomerSupportPage />}
+        {activePage === 'Customer Support' && authUser && <CustomerSupportPage />}
         {activePage === 'Reports' && <ReportsPage path={reportPath} navigate={navigateReports} />}
         {activePage === 'Reconciliation' && <div>
           <div className="mb-5"><p className="text-sm font-medium text-[#ff6b35]">Reconciliation</p><h2 className="mt-1 text-2xl font-bold tracking-tight">Order reconciliation</h2></div>

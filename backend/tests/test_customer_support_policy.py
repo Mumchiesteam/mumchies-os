@@ -107,3 +107,15 @@ class SupportPolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class NoticeTests(unittest.TestCase):
+    def test_sender_and_template_must_match(self):
+        for sender, subject in [
+            ("info@net.shiprocket.in","Your COD Remittance has been initiated"),
+            ("info@net.shiprocket.in","#123- Labels as requested by you few moments ago"),
+            ("foscos-notifications@fssai.gov.in","Urgent: Submission of Annual Return for FY 2021-2022 pending !!"),
+            ("customer_support@cx.delhivery.com","WBN: 1234 - Reattempt or Delay in delivery / consignee pickup / return - update"),
+            ("support@workindia.in", """Mumchies Foods, "I'm Test, ready to join as Sales Executive" """),
+        ]:
+            self.assertEqual(precheck(message(sender=sender,subject=subject)).action,"ignore")
+            self.assertNotEqual(getattr(precheck(message(subject=subject)),"action",None),"ignore")

@@ -45,10 +45,23 @@ class SupportQueueTests(unittest.TestCase):
             self.assertEqual(self.client.get("/customer-support").json()["items"],[])
             self.assertEqual(self.client.post("/customer-support/1/resolve",json={"note":"Again"}).status_code,409)
 
-    def test_operator_cannot_access_customer_email(self):
+    def test_operator_queue_and_reversible_triage(self):
         with patch.object(route,"current_user",return_value=SimpleNamespace(role="operator",display_name="Operator")):
-            self.assertEqual(self.client.get("/customer-support").status_code,403)
-            self.assertEqual(self.client.post("/customer-support/1/resolve",json={"note":"Resolved"}).status_code,403)
+            path="/customer-support/1"
+            self.assertEqual(self.client.get("/customer-support").status_code,200)
+            self.assertEqual(self.client.post(path+"/no-action").status_code,200)
+            self.assertEqual(self.client.post(path+"/no-action").status_code,409)
+            self.assertEqual(self.client.post(path+"/resolve",json={"note":"stale"}).status_code,409)
+            self.assertEqual(self.client.get("/customer-support").json()["items"],[])
+            item=self.client.get("/customer-support?status=no_action_required").json()["items"][0]
+            self.assertEqual(item["resolved_by"],"Operator")
+            self.assertEqual(item["excerpt"],"Where is my parcel?")
+            self.assertEqual(self.client.post(path+"/restore").json()["status"],"open")
+            self.assertEqual(self.client.post(path+"/restore").status_code,409)
+            self.assertEqual(self.client.post(path+"/resolve",json={"note":"Handled"}).status_code,200)
+            self.assertEqual(self.client.post(path+"/no-action").status_code,409)
 
-if __name__=="__main__":
-    unittest.main()
+    def test_anonymous_denied(self):
+        self.assertEqual(self.client.get("/customer-support").status_code,401)
+        for action in ("no-action","restore"):
+            self.assertEqual(self.client.post("/customer-support/1/"+action).status_code,401)

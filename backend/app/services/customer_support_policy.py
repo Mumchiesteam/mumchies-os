@@ -154,7 +154,17 @@ def amendment_ack(email, order_number=""):
 def ask_how_to_help():
     return Decision("send", "clarify_support_intent", "", "Hi,\n\nThanks for reaching out to Mumchies! Could you please tell us how we can help? If this relates to an order, please include your order number or the mobile number used at checkout, if not already provided.\n\nWarm regards,\nTeam Mumchies")
 
+NOTICE_SUBJECTS = {
+    "foscos-notifications@fssai.gov.in": r"urgent: submission of annual return for fy \d{4}-\d{4} pending\s*!*",
+    "info@net.shiprocket.in": r"(?:your cod remittance has been initiated|#\d+- labels as requested by you few moments ago)",
+    "customer_support@cx.delhivery.com": r"wbn:\s*\d+\s*-\s*reattempt or delay in delivery / consignee pickup / return.*",
+    "support@workindia.in": r"""mumchies foods, "i'm .+, ready to join as .+""",
+}
+
 def precheck(email):
+    pattern = NOTICE_SUBJECTS.get(email.sender.casefold())
+    if pattern and re.fullmatch(pattern, email.subject.strip(), re.I):
+        return Decision("ignore", "business_notification")
     text = email.subject + "\n" + email.body
     if email.automatic:
         return Decision("ignore", "automated_or_bulk")

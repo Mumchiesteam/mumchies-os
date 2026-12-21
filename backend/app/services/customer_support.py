@@ -15,6 +15,7 @@ from app.models.customer_support import SupportMessage, SupportState
 from app.services.customer_support_mail import Gmail, Zoho, MailError
 from app.services.customer_support_policy import Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone, customer_ack, amendment_ack, ask_how_to_help, explicit_order_numbers, COURTESY_RE
 from app.services.shopify import ShopifyService
+from app.services.support_retention import maintain_queue, RETENTION
 
 log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -252,6 +253,8 @@ def clarification_input(email):
 async def process(mailbox, item, already_replied):
     if await asyncio.to_thread(known, mailbox.provider, item.remote_id): return
     email = await mailbox.read(item)
+    if email.received_at and email.received_at <= now() - RETENTION:
+        return
     decision_input = await asyncio.to_thread(clarification_input, email)
     decision = await shopify_decision(decision_input)
     if decision_input is not email and decision.reason in {"clarify_order_details", "clarify_order_number", "clarify_support_intent"}:
@@ -275,7 +278,7 @@ async def poll(mailbox):
     await mailbox.check_identity()
     previous = await asyncio.to_thread(get_state, "cursor_" + mailbox.provider)
     begin = now()
-    cutoff = start_at()
+    cutoff = max(start_at(), begin - RETENTION)
     if previous:
         cutoff = max(cutoff, datetime.fromisoformat(previous)-timedelta(minutes=5))
     items = await mailbox.list_messages(cutoff)
@@ -380,6 +383,12 @@ async def run_once():
     except Exception:
         log.warning("support_contact_verification_incomplete")
     failed = False
+    if current == "live":
+        try:
+            await asyncio.to_thread(maintain_queue, SessionLocal, now())
+        except Exception:
+            failed = True
+            log.warning("support_queue_maintenance_failed")
     # Send the daily summary before polling so a slow mailbox cannot delay it.
     if current == "live":
         try:
