@@ -403,8 +403,15 @@ async def run_once():
             if provider == "zoho" and not all(os.getenv("SUPPORT_ZOHO_" + k) for k in ("REFRESH_TOKEN","ACCOUNT_ID","INBOX_ID")):
                 from app.services.customer_support_setup import load_credentials
                 await asyncio.to_thread(load_credentials)
-            await asyncio.wait_for(poll(maker(os.environ[env])), timeout=90)
+            box = maker(os.environ[env])
+            await asyncio.wait_for(poll(box), timeout=90)
             await asyncio.to_thread(set_state, "health_"+provider, "ok")
+            if current == "live" and now() < datetime(2026,12,22,tzinfo=timezone.utc):
+                try:
+                    from app.services.support_review import review
+                    await asyncio.wait_for(review(box, SessionLocal, claim, get_state, set_state), timeout=65)
+                except Exception as exc:
+                    log.warning("support_review_incomplete provider=%s type=%s", provider, type(exc).__name__)
         except Exception:
             failed = True
             log.warning("customer_support_mailbox_unavailable provider=%s", provider)
