@@ -13,6 +13,7 @@ class SupportMessage(Base):
     sender = mapped_column(String(320))
     subject = mapped_column(String(500))
     excerpt = mapped_column(Text)
+    auto_reply_body = mapped_column(Text)
     order_number = mapped_column(String(64))
     reason = mapped_column(String(100), nullable=False)
     status = mapped_column(String(32), nullable=False, index=True)

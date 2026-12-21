@@ -13,8 +13,17 @@ def allowed(request: Request):
     return current_user(request)
 
 def public(row):
-    return {key:getattr(row,key) for key in ("id","provider","remote_id","thread_id","mailbox","sender","subject","excerpt","order_number","reason",
-            "status","created_at","updated_at","resolved_by","resolution","reply_body","reply_state","reply_at","reply_by","ack_at")}
+    result = {"auto_reply_body": getattr(row, "auto_reply_body", None)}
+    if not result["auto_reply_body"] and (row.status == "auto_replied" or getattr(row, "ack_at", None)):
+        from app.services.customer_support_policy import ask_how_to_help, shopping_help, customer_ack
+        if row.reason == "clarify_support_intent":
+            result["template_preview"] = ask_how_to_help().reply
+        elif row.reason == "ordering_help":
+            result["template_preview"] = shopping_help("How to place order").reply
+        elif row.reason == "unclassified" and row.ack_at:
+            result["template_preview"] = customer_ack(row.reason).reply
+    return {**result, **{key:getattr(row,key) for key in ("id","provider","remote_id","thread_id","mailbox","sender","subject","excerpt","order_number","reason",
+            "status","created_at","updated_at","resolved_by","resolution","reply_body","reply_state","reply_at","reply_by","ack_at")}}
 
 @router.get("")
 def queue(request: Request, status: str="open", page: int=1, db: Session=Depends(get_db)):

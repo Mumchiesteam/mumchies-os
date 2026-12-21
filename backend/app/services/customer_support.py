@@ -65,7 +65,7 @@ def claim(mailbox, email, decision):
     with SessionLocal() as db:
         item = SupportMessage(id=email.fingerprint, provider=email.provider, remote_id=email.remote_id,
           thread_id=email.thread_id, mailbox=mailbox, sender=email.sender if status!="ignored" else None,
-          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status=="open" or decision.action=="send_escalate" else None,
+          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status in {"open", "sending"} or decision.action=="send_escalate" else None,
           order_number=decision.order_number, status=status, reason=decision.reason,
           created_at=email.received_at or now(), updated_at=now())
         db.add(item)
@@ -73,9 +73,11 @@ def claim(mailbox, email, decision):
         except IntegrityError: return False
     return status == "sending"
 
-def complete(message_id, status, reason=None, excerpt=None):
+def complete(message_id, status, reason=None, excerpt=None, auto_reply=None):
     with SessionLocal() as db:
         data = {"status":status, "updated_at":now()}
+        if auto_reply and reason is None:
+            data["auto_reply_body"] = auto_reply
         if status=="open" and reason is None: data["ack_at"]=data["updated_at"]
         if reason is not None: data["reason"] = reason
         if excerpt is not None: data["excerpt"] = excerpt
@@ -314,7 +316,7 @@ async def process(mailbox, item, already_replied):
         # A timeout can mean accepted but not confirmed. Queue instead of retrying.
         await asyncio.to_thread(complete, email.fingerprint, "open", "send_outcome_uncertain", email.body[:5000])
     else:
-        await asyncio.to_thread(complete, email.fingerprint, "open" if decision.action == "send_escalate" else "auto_replied")
+        await asyncio.to_thread(complete, email.fingerprint, "open" if decision.action == "send_escalate" else "auto_replied", auto_reply=decision.reply)
 
 async def poll(mailbox):
     await mailbox.check_identity()

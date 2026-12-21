@@ -66,3 +66,31 @@ class DeliveryQueries(unittest.IsolatedAsyncioTestCase):
             for bad in (url + "?token=a", url.replace("AWB1234", "OTHER123"), "https://example.com/AWB1234"):
                 info["url"] = bad
                 self.assertIsNone(worker.tracking_link_only("332877", [row]))
+
+    def test_subject_and_body_variants(self):
+        for question in ("Delivery timeliness to delhi?", "Shipping timelines to Mumbai", "Delivery time lines to Delhi"):
+            for args in ((question, ""), ("", question)):
+                self.assertIn("5–7 working days", precheck(message(*args)).reply)
+        for args in (("Status of order 333290", ""), ("Order 333290", "Status?"), ("", "Update on order #333290")):
+            self.assertIsNone(precheck(message(*args)))
+        self.assertEqual(precheck(message("Status of order 333290", "Please refund")).action, "escalate")
+
+    def test_confirmed_preview(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from app.api.routes.customer_support import public
+        engine = create_engine("sqlite://")
+        worker.SupportMessage.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        email = message("", "How to place a new order")
+        decision = precheck(email)
+        with patch.object(worker, "SessionLocal", sessions), patch.object(worker, "mode", return_value="live"):
+            self.assertTrue(worker.claim("support@example.org", email, decision))
+            with sessions() as db:
+                self.assertIsNone(public(db.get(worker.SupportMessage, email.fingerprint))["auto_reply_body"])
+            worker.complete(email.fingerprint, "auto_replied", auto_reply=decision.reply)
+            with sessions() as db:
+                record = public(db.get(worker.SupportMessage, email.fingerprint))
+                self.assertEqual(record["auto_reply_body"], decision.reply)
+                self.assertEqual(record["excerpt"], email.body)
+                self.assertNotIn("template_preview", record)

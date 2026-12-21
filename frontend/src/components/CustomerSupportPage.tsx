@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiBase, apiFetch } from '../services/orders'
 
 type Filter = 'open' | 'no_action_required' | 'resolved' | 'auto_replied' | 'would_send'
-type Item = {reply_state?:string|null;reply_body?:string|null;reply_by?:string|null;reply_at?:string|null;ack_at?:string|null;id:string; provider:string; remote_id:string; thread_id:string; mailbox:string; sender:string|null; subject:string|null; excerpt:string|null; order_number:string|null; reason:string; status:string; created_at:string; updated_at:string; resolved_by:string|null; resolution:string|null}
+type Item = {auto_reply_body?:string|null;template_preview?:string|null;reply_state?:string|null;reply_body?:string|null;reply_by?:string|null;reply_at?:string|null;ack_at?:string|null;id:string; provider:string; remote_id:string; thread_id:string; mailbox:string; sender:string|null; subject:string|null; excerpt:string|null; order_number:string|null; reason:string; status:string; created_at:string; updated_at:string; resolved_by:string|null; resolution:string|null}
 type Payload = {mode:string;counts:Record<string,number>;items:Item[];page_size:number;health:Record<string,{value:string;time:string|null}>}
 const title=(value:string)=>value.replace(/_/g,' ').replace(/^\w/,c=>c.toUpperCase())
 const date=(value:string|null)=>value?new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'}).format(new Date(value)):'—'
@@ -105,13 +105,17 @@ export function CustomerSupportPage(){
     <div className="flex items-center justify-end gap-2 text-sm"><button className="rounded border px-3 py-1 disabled:opacity-40" disabled={saving||loading||page<=1} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page}</span><button className="rounded border px-3 py-1 disabled:opacity-40" disabled={saving||loading||page*(data?.page_size||50)>=(data?.counts[filter]||0)} onClick={()=>setPage(p=>p+1)}>Next</button></div>
     <dialog ref={viewer} aria-labelledby="email-title" onCancel={e=>{e.preventDefault();if(!saving)setSelected(null)}} className="fixed inset-0 m-auto max-h-[88dvh] w-[94vw] max-w-2xl overflow-y-auto overscroll-contain rounded-xl bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50">
     {selected&&<section className="space-y-3 px-5 pb-5 break-words">
-      <div className="sticky top-0 flex items-start justify-between gap-3 border-b bg-white py-4"><h3 id="email-title" className="max-h-24 overflow-auto font-semibold">{selected.subject||'Support item'}</h3><button disabled={saving} className="rounded-md border px-3 py-1 text-sm" onClick={()=>setSelected(null)}>Close</button></div>
+      <div className="sticky top-0 flex items-start justify-between gap-3 border-b bg-white py-4"><h3 id="email-title" className="max-h-24 overflow-auto font-semibold">{selected.subject||'(No subject)'}</h3><button disabled={saving} className="rounded-md border px-3 py-1 text-sm" onClick={()=>setSelected(null)}>Close</button></div>
       <p className="text-sm"><strong>Reason:</strong> {title(selected.reason)}</p>
       <p className="text-sm"><strong>Reply from:</strong> {selected.mailbox} · <strong>Customer:</strong> {selected.sender||'Unverified'}</p>
       {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
-      {!selected.excerpt&&<p className="text-sm text-slate-500">No message text stored. Check the original mailbox.</p>}
+      {!selected.excerpt&&<p className="text-sm text-slate-500">{selected.auto_reply_body ? 'No message body. See subject above.' : 'No message text stored. Check the original mailbox.'}</p>}
       {selected.excerpt&&<div className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-sm">{selected.excerpt}</div>}
       {selected.ack_at&&<p className="text-sm">Automatic acknowledgement sent {date(selected.ack_at)}</p>}
+      {(selected.auto_reply_body||selected.template_preview) ? <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm">
+        <strong>{selected.auto_reply_body ? (selected.ack_at ? 'Acknowledgement sent' : 'Automatic reply sent') : 'Template preview · original reply not saved'}</strong>
+        <p className="mt-2 whitespace-pre-wrap break-words">{selected.auto_reply_body||selected.template_preview}</p>
+      </div> : (selected.status==='auto_replied'||selected.ack_at) && <p className="text-sm text-slate-500">Original reply unavailable. Check Sent in the mailbox.</p>}
       {selected.reply_state&&<div className="rounded-lg bg-indigo-50 p-3 text-sm">
         <strong>{replyLabels[selected.reply_state]}</strong> · {selected.reply_by} · {date(selected.reply_at||null)}
         <p className="mt-2 whitespace-pre-wrap">{selected.reply_body}</p>
