@@ -155,6 +155,8 @@ def ask_how_to_help():
     return Decision("send", "clarify_support_intent", "", "Hi,\n\nThanks for reaching out to Mumchies! Could you please tell us how we can help? If this relates to an order, please include your order number or the mobile number used at checkout, if not already provided.\n\nWarm regards,\nTeam Mumchies")
 
 NOTICE_SUBJECTS = {
+    "lops_ndr@shiprocket.com": r"\d+ urgent delivery, pfb voc attached",
+    "store+65300856910@t.shopifyemail.com": r"daily orders report \(last 60 days\) - [0-9T:Z.-]+",
     "foscos-notifications@fssai.gov.in": r"urgent: submission of annual return for fy \d{4}-\d{4} pending\s*!*",
     "info@net.shiprocket.in": r"(?:your cod remittance has been initiated|#\d+- labels as requested by you few moments ago)",
     "customer_support@cx.delhivery.com": r"wbn:\s*\d+\s*-\s*reattempt or delay in delivery / consignee pickup / return.*",
