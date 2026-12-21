@@ -76,6 +76,7 @@ def claim(mailbox, email, decision):
 def complete(message_id, status, reason=None, excerpt=None):
     with SessionLocal() as db:
         data = {"status":status, "updated_at":now()}
+        if status=="open" and reason is None: data["ack_at"]=data["updated_at"]
         if reason is not None: data["reason"] = reason
         if excerpt is not None: data["excerpt"] = excerpt
         db.execute(update(SupportMessage).where(SupportMessage.id==message_id, SupportMessage.status=="sending").values(**data))
@@ -406,6 +407,9 @@ async def run_once():
             box = maker(os.environ[env])
             await asyncio.wait_for(poll(box), timeout=90)
             await asyncio.to_thread(set_state, "health_"+provider, "ok")
+            if current == "live":
+                from app.services.support_staff import drain
+                await asyncio.wait_for(drain(box, SessionLocal, now), timeout=75)
             if current == "live" and now() < datetime(2026,12,22,tzinfo=timezone.utc):
                 try:
                     from app.services.support_review import review

@@ -21,6 +21,12 @@ class SupportMessage(Base):
     resolved_by = mapped_column(String(150))
     resolution = mapped_column(Text)
 
+    reply_state = mapped_column(String(40))
+    reply_body = mapped_column(Text)
+    reply_by = mapped_column(String(150))
+    reply_at = mapped_column(DateTime(timezone=True))
+    ack_at = mapped_column(DateTime(timezone=True))
+
 class SupportState(Base):
     __tablename__ = "support_state"
     key = mapped_column(String(64), primary_key=True)

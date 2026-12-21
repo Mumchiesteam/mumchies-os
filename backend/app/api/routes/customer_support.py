@@ -14,7 +14,7 @@ def allowed(request: Request):
 
 def public(row):
     return {key:getattr(row,key) for key in ("id","provider","remote_id","thread_id","mailbox","sender","subject","excerpt","order_number","reason",
-            "status","created_at","updated_at","resolved_by","resolution")}
+            "status","created_at","updated_at","resolved_by","resolution","reply_body","reply_state","reply_at","reply_by","ack_at")}
 
 @router.get("")
 def queue(request: Request, status: str="open", page: int=1, db: Session=Depends(get_db)):
@@ -40,6 +40,7 @@ def resolve(message_id: str, body: Resolve, request: Request, db: Session=Depend
     user=allowed(request)
     row=db.get(SupportMessage,message_id,with_for_update=True)
     if row is None: raise HTTPException(404,"Support item not found.")
+    check_pending(row)
     if row.status!="open": raise HTTPException(409,"Support item is no longer open.")
     if not body.note.strip(): raise HTTPException(422,"Resolution notes are required.")
     row.resolution=body.note.strip(); row.resolved_by=user.display_name
@@ -56,11 +57,48 @@ def move(message_id: str, request: Request, db: Session=Depends(get_db)):
     row = db.get(SupportMessage, message_id, with_for_update=True)
     if row is None:
         raise HTTPException(404, "Support item not found.")
+    check_pending(row)
     if row.status != expected:
         raise HTTPException(409, "This item has already moved. Refresh the queue.")
     row.status = "open" if restore else "no_action_required"
     row.updated_at = datetime.now(timezone.utc)
     row.resolved_by = None if restore else user.display_name
     row.resolution = None if restore else "No action required"
+    db.commit()
+    return public(row)
+
+def check_pending(row):
+    if row.reply_state in ("queued","sending"):
+        raise HTTPException(409, "A reply is pending. Refresh before changing this case.")
+
+class StaffReply(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    confirmed: bool
+
+    class Config:
+        extra = "forbid"
+
+@router.post("/{message_id}/reply", status_code=202)
+def reply(message_id: str, body: StaffReply, request: Request, db: Session=Depends(get_db)):
+    from app.services.customer_support_policy import EMAIL_RE
+    user = allowed(request)
+    row = db.get(SupportMessage, message_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Support item not found.")
+    if row.status != "open" or row.reply_state or row.reason=="send_outcome_uncertain":
+        raise HTTPException(409, "Check the original mailbox and refresh this case before replying.")
+    if not body.confirmed or not body.body.strip() or "[" in body.body or not EMAIL_RE.fullmatch(row.sender or ""):
+        raise HTTPException(422, "Check the recipient and reply text.")
+    instant=datetime.now(timezone.utc)
+    worker=db.get(SupportState,"worker_mode")
+    health=db.get(SupportState,"health_"+row.provider)
+    if (not worker or worker.value!="live" or not health or health.value!="ok" or
+        health.updated_at.replace(tzinfo=timezone.utc)<instant-timedelta(minutes=15) or
+        row.created_at.replace(tzinfo=timezone.utc)<=instant-timedelta(days=10)+timedelta(minutes=20)):
+        raise HTTPException(409,"Mailbox unavailable or case expiring. Reply in the original mailbox.")
+    row.reply_body=body.body.strip()
+    row.reply_by=user.display_name
+    row.reply_at=row.updated_at=instant
+    row.reply_state="queued"
     db.commit()
     return public(row)

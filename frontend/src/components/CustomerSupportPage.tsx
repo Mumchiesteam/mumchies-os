@@ -2,10 +2,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiBase, apiFetch } from '../services/orders'
 
 type Filter = 'open' | 'no_action_required' | 'resolved' | 'auto_replied' | 'would_send'
-type Item = {id:string; provider:string; remote_id:string; thread_id:string; mailbox:string; sender:string|null; subject:string|null; excerpt:string|null; order_number:string|null; reason:string; status:string; created_at:string; updated_at:string; resolved_by:string|null; resolution:string|null}
+type Item = {reply_state?:string|null;reply_body?:string|null;reply_by?:string|null;reply_at?:string|null;ack_at?:string|null;id:string; provider:string; remote_id:string; thread_id:string; mailbox:string; sender:string|null; subject:string|null; excerpt:string|null; order_number:string|null; reason:string; status:string; created_at:string; updated_at:string; resolved_by:string|null; resolution:string|null}
 type Payload = {mode:string;counts:Record<string,number>;items:Item[];page_size:number;health:Record<string,{value:string;time:string|null}>}
 const title=(value:string)=>value.replace(/_/g,' ').replace(/^\w/,c=>c.toUpperCase())
 const date=(value:string|null)=>value?new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'}).format(new Date(value)):'—'
+
+const templates=[
+  ['Order details','Could you please share your order number or the mobile number used at checkout? We’ll use it to locate your order.'],
+  ['Tracking update','Your latest courier update is [verified status].\n\nTrack your parcel here: [shipment link]\n\n[Expected delivery date or state that the courier hasn’t provided one yet.]'],
+  ['Delivery estimate','Could you share your six-digit delivery PIN code? We’ll check whether we deliver to your area and the estimated delivery time.'],
+  ['Order again','You can place a fresh order at https://mumchies.com/ by choosing the product and quantity you’d like. If you need help finding an item, just reply with its name.']
+]
+const replyLabels:Record<string,string>={queued:'Queued for the next mailbox check',sending:'Sending…',sent:'Sent by OS',blocked:'Not sent — check original mailbox',check_thread:'Not sent — newer activity found',uncertain:'Send unconfirmed — check Sent before replying'}
+const pending=(item:Item)=>item.reply_state==='queued'||item.reply_state==='sending'
 
 export function CustomerSupportPage(){
   const [filter,setFilter]=useState<Filter>('open')
@@ -22,6 +31,8 @@ export function CustomerSupportPage(){
     dialog.scrollTop=0
     return ()=>dialog.close()
   },[selected])
+  const [draft,setDraft]=useState('')
+  const [confirmed,setConfirmed]=useState(false)
   const [note,setNote]=useState('')
   const [saving,setSaving]=useState(false)
   const refresh=useCallback(async()=>{
@@ -33,6 +44,21 @@ export function CustomerSupportPage(){
     }catch(e){setError((e as Error).message)}finally{setLoading(false)}
   },[filter,page])
   useEffect(()=>{void refresh()},[refresh])
+  const sendReply=async()=>{
+    if(!selected||!confirmed||!draft.trim()||saving)return
+    setSaving(true)
+    try{
+      const res=await apiFetch(apiBase+'/api/v1/customer-support/'+selected.id+'/reply',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({body:draft.trim(),confirmed:true})
+      })
+      if(!res.ok){
+        const details=await res.json().catch(()=>null)
+        throw new Error(typeof details?.detail==='string'?details.detail:'Reply could not be queued. Refresh and check the mailbox.')
+      }
+      const updated:Item=await res.json()
+      setSelected(updated);setDraft('');setConfirmed(false);await refresh()
+    }catch(e){setError((e as Error).message)}finally{setSaving(false)}
+  }
   const resolve=async()=>{
     if(!selected||!note.trim())return
     setSaving(true)
@@ -72,7 +98,7 @@ export function CustomerSupportPage(){
     {error&&<div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</div>}
     <div className="overflow-x-auto rounded-xl border bg-white">
       <table className="w-full min-w-[980px] table-fixed text-left text-sm"><colgroup>{[12,17,8,30,19,14].map(w=><col key={w} style={{width:w+'%'}}/>)}</colgroup><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="p-3">Received</th><th className="p-3">Sender email</th><th className="p-3">Mailbox</th><th className="p-3">Subject / order</th><th className="p-3">Reason</th><th className="p-3">Action</th></tr></thead><tbody>
-      {data?.items.map(item=><tr key={item.id} className="border-t"><td className="p-3">{date(item.created_at)}</td><td className="p-3"><p className="break-all">{item.sender||'—'}</p></td><td className="p-3 break-words">{item.mailbox.split('@')[0]}</td><td className="p-3"><p className="line-clamp-2 break-words" title={item.subject||''}>{item.subject||'—'}</p><p className="text-xs text-slate-500">{item.order_number||'No verified order'}</p></td><td className="p-3 break-words">{title(item.reason)}</td><td className="p-3"><button className="rounded-md border px-3 py-1 text-xs" onClick={()=>{setSelected(item);setNote('')}}>View</button>{(item.status==='open'||item.status==='no_action_required')&&<button type="button" disabled={saving||loading} className="mt-1 block rounded-md border px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40" onClick={()=>void move(item)}>{item.status==='open'?'No action required':'Restore to Open'}</button>}</td></tr>)}
+      {data?.items.map(item=><tr key={item.id} className="border-t"><td className="p-3">{date(item.created_at)}</td><td className="p-3"><p className="break-all">{item.sender||'—'}</p></td><td className="p-3 break-words">{item.mailbox.split('@')[0]}</td><td className="p-3"><p className="line-clamp-2 break-words" title={item.subject||''}>{item.subject||'—'}</p><p className="text-xs text-slate-500">{item.order_number||'No verified order'}</p></td><td className="p-3 break-words">{title(item.reason)}{item.reply_state&&<p className="mt-1 font-semibold text-indigo-800">{replyLabels[item.reply_state]}</p>}{item.ack_at&&<p className="text-xs">Auto-acknowledged</p>}</td><td className="p-3"><button className="rounded-md border px-3 py-1 text-xs" onClick={()=>{setSelected(item);setNote('');setDraft('');setConfirmed(false);setError('')}}>View</button>{((item.status==='open'&&!pending(item))||item.status==='no_action_required')&&<button type="button" disabled={saving||loading} className="mt-1 block rounded-md border px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40" onClick={()=>void move(item)}>{item.status==='open'?'No action required':'Restore to Open'}</button>}</td></tr>)}
       {!loading&&!data?.items.length&&<tr><td colSpan={6} className="p-8 text-center text-slate-500">No {title(filter).toLowerCase()} items.</td></tr>}
       </tbody></table>
     </div>
@@ -85,7 +111,30 @@ export function CustomerSupportPage(){
       {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
       {!selected.excerpt&&<p className="text-sm text-slate-500">No message text stored. Check the original mailbox.</p>}
       {selected.excerpt&&<div className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-sm">{selected.excerpt}</div>}
-      {selected.status==='open'&&<><p className="text-sm text-slate-600">Resolve the customer's issue and reply in the original mailbox. Verify any order-specific details in Shopify.</p><label className="block text-sm">Resolution notes<textarea className="mt-1 w-full rounded-lg border p-2" value={note} onChange={e=>setNote(e.target.value)} rows={3} maxLength={2000}/></label><button className="rounded-md bg-slate-900 px-4 py-2 text-sm text-white disabled:opacity-40" disabled={saving||!note.trim()} onClick={()=>void resolve()}>{saving?'Saving…':'Mark resolved'}</button></>}
+      {selected.ack_at&&<p className="text-sm">Automatic acknowledgement sent {date(selected.ack_at)}</p>}
+      {selected.reply_state&&<div className="rounded-lg bg-indigo-50 p-3 text-sm">
+        <strong>{replyLabels[selected.reply_state]}</strong> · {selected.reply_by} · {date(selected.reply_at||null)}
+        <p className="mt-2 whitespace-pre-wrap">{selected.reply_body}</p>
+        {pending(selected)&&<p className="mt-2">Usually within 5 minutes. Close and refresh the queue to check status.</p>}
+      </div>}
+      {selected.status==='open'&&!selected.reply_state&&selected.reason!=='send_outcome_uncertain'&&<div className="space-y-3 border-t pt-3 text-sm">
+        <label className="block font-semibold">Reply template
+          <select className="mt-1 w-full rounded-lg border bg-white p-2 font-normal" value="" disabled={saving} onChange={e=>{
+            const t=templates[Number(e.target.value)]
+            if(t&&(!draft.trim()||window.confirm('Replace your current draft?'))){
+              setDraft('Hi,\n\n'+t[1]+'\n\nWarm regards,\nTeam Mumchies');setConfirmed(false)
+            }
+          }}><option value="" disabled>Choose a template or write your own</option>{templates.map(([label],i)=><option value={i} key={label}>{label}</option>)}</select>
+        </label>
+        <label className="block font-semibold">Reply to {selected.sender}
+          <textarea className="mt-1 block w-full rounded-lg border p-3 font-normal" rows={7} maxLength={4000} disabled={saving} value={draft} onChange={e=>{setDraft(e.target.value);setConfirmed(false)}}/>
+        </label>
+        {draft.includes('[')&&<p className="text-amber-800">Replace all bracketed instructions before sending.</p>}
+        <label className="flex items-start gap-2"><input type="checkbox" checked={confirmed} disabled={saving} onChange={e=>setConfirmed(e.target.checked)}/>I checked the recipient and Sent folder, and verified the order email before sharing any order details.</label>
+        <button type="button" disabled={saving||!draft.trim()||draft.includes('[')||!confirmed||!selected.sender||data?.mode!=='live'} onClick={()=>void sendReply()} className="rounded-lg bg-indigo-700 px-4 py-2 text-white disabled:opacity-40">Send reply</button>
+        <p className="text-xs text-slate-600">Sends from {selected.mailbox} on the next mailbox check. The case stays open.</p>
+      </div>}
+      {selected.status==='open'&&!pending(selected)&&<><p className="border-t pt-3 text-sm text-slate-600">Internal notes only. Mark resolved does not send an email.</p><label className="block text-sm">Resolution notes<textarea className="mt-1 w-full rounded-lg border p-2" value={note} onChange={e=>setNote(e.target.value)} rows={3} maxLength={2000}/></label><button className="rounded-md bg-slate-900 px-4 py-2 text-sm text-white disabled:opacity-40" disabled={saving||!note.trim()||!!draft.trim()} onClick={()=>void resolve()}>{saving?'Saving…':'Mark resolved'}</button></>}
       {selected.resolution&&<p className="text-sm"><strong>{selected.status==='no_action_required'?'Moved by':'Resolution by'} {selected.resolved_by}:</strong> {selected.resolution}</p>}
     </section>}
     </dialog>
