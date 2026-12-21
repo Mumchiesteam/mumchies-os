@@ -94,3 +94,15 @@ class DeliveryQueries(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(record["auto_reply_body"], decision.reply)
                 self.assertEqual(record["excerpt"], email.body)
                 self.assertNotIn("template_preview", record)
+
+    async def test_shadowfax_homepage_with_awb(self):
+        row = dict(fulfilled(), name="333290")
+        row["fulfillments"][0].update(displayStatus="FULFILLED", trackingInfo=[{
+            "company":"Shadowfax", "url":"https://tracker.shadowfax.in/", "number":"SF12345678901"}])
+        with patch.object(worker, "now", return_value=NOW), patch.object(worker, "ShopifyService") as service:
+            request = service.return_value.graphql = AsyncMock()
+            for address in (row["email"], "other@example.com"):
+                request.return_value = {"orders":{"nodes":[dict(row, email=address)], "pageInfo":{"hasNextPage":False}}}
+                result = await worker.shopify_decision(message("Status of order 333290", ""))
+                self.assertIn("https://tracker.shadowfax.in/#/awb/SF12345678901/", result.reply)
+                self.assertEqual(result.action, "send")

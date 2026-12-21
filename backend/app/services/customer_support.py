@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db.session import SessionLocal
 from app.models.customer_support import SupportMessage, SupportState
 from app.services.customer_support_mail import Gmail, Zoho, MailError
-from app.services.customer_support_policy import Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone, customer_ack, amendment_ack, ask_how_to_help, explicit_order_numbers, COURTESY_RE
+from app.services.customer_support_policy import parcel_url, Decision, decide, order_numbers, precheck, contact_hints, eligible_orders, pending_orders, ask_order_number, ask_order_details, normalize_name, normalize_phone, customer_ack, amendment_ack, ask_how_to_help, explicit_order_numbers, COURTESY_RE
 from app.services.shopify import ShopifyService
 from app.services.support_retention import maintain_queue, RETENTION
 
@@ -183,7 +183,7 @@ def tracking_link_only(number, rows):
     if len(entries) != 1:
         return None
     awb = entries[0].get("number") or ""
-    url = entries[0].get("url") or ""
+    url = parcel_url(entries[0])
     if not re.fullmatch(r"[A-Za-z0-9-]{6,40}", awb):
         return None
     if url.rstrip("/") not in {

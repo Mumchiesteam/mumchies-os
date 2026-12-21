@@ -337,6 +337,16 @@ def ask_order_details():
     return Decision("send", "clarify_order_details", "",
         "Hi,\n\nThanks for reaching out to Mumchies!\n\nWe could not identify your order from the information available. Could you please reply with your order number and/or the mobile number entered when placing your order? This will help us locate it and assist you.\n\nWarm regards,\nTeam Mumchies")
 
+def parcel_url(tracking):
+    url = safe_url(tracking.get("url"))
+    number = tracking.get("number") or ""
+    if (url.rstrip("/") == "https://tracker.shadowfax.in"
+            and (tracking.get("company") or "").strip().casefold() == "shadowfax"
+            and re.fullmatch(r"SF[0-9]{9,15}", number)):
+        return f"https://tracker.shadowfax.in/#/awb/{number}/"
+    return url
+
+
 def safe_url(value):
     if not isinstance(value, str) or len(value) > 1500: return ""
     try:
@@ -381,7 +391,7 @@ def decide(email, order, now=None):
         if len(entries) != 1:
             return Decision("escalate", "missing_or_multiple_tracking", number)
         tracking = entries[0]
-        url = safe_url(tracking.get("url"))
+        url = parcel_url(tracking)
         awb = str(tracking.get("number") or "")
         courier = str(tracking.get("company") or "")
         if not url or not re.fullmatch(r"[A-Za-z0-9 /-]{3,100}", awb) or not re.fullmatch(r"[\w .&()/-]{1,100}", courier):
