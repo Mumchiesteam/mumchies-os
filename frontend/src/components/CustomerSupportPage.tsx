@@ -9,9 +9,9 @@ const date=(value:string|null)=>value?new Intl.DateTimeFormat('en-IN',{dateStyle
 
 const templates=[
   ['Order details','Could you please share your order number or the mobile number used at checkout? We’ll use it to locate your order.'],
-  ['Tracking update','Your latest courier update is [verified status].\n\nTrack your parcel here: [shipment link]\n\n[Expected delivery date or state that the courier hasn’t provided one yet.]'],
-  ['Delivery estimate','Could you share your six-digit delivery PIN code? We’ll check whether we deliver to your area and the estimated delivery time.'],
-  ['Order again','You can place a fresh order at https://mumchies.com/ by choosing the product and quantity you’d like. If you need help finding an item, just reply with its name.']
+  ['Order Tracking','According to the latest courier update, your order is [verified status].\n\nTrack your parcel here: [shipment link]'],
+  ['Delivery Estimate','Could you share your six-digit delivery PIN code? We’ll check whether we deliver to your area and how long delivery is likely to take.\n\nDelivery across India usually takes 5–7 working days.'],
+  ['Order Again','We’re glad you’d like to order from us again! You can place a fresh order at https://mumchies.com/ by choosing the product and quantity you’d like.']
 ]
 const replyLabels:Record<string,string>={queued:'Queued for the next mailbox check',sending:'Sending…',sent:'Sent by OS',blocked:'Not sent — check original mailbox',check_thread:'Not sent — newer activity found',uncertain:'Send unconfirmed — check Sent before replying'}
 const pending=(item:Item)=>item.reply_state==='queued'||item.reply_state==='sending'
@@ -122,7 +122,7 @@ export function CustomerSupportPage(){
           <select className="mt-1 w-full rounded-lg border bg-white p-2 font-normal" value="" disabled={saving} onChange={e=>{
             const t=templates[Number(e.target.value)]
             if(t&&(!draft.trim()||window.confirm('Replace your current draft?'))){
-              setDraft('Hi,\n\n'+t[1]+'\n\nWarm regards,\nTeam Mumchies');setConfirmed(false)
+              setDraft((t[0]==='Order details'?'Hi,':'Hello,')+'\n\n'+t[1]+'\n\nWarm regards,\nTeam Mumchies');setConfirmed(false)
             }
           }}><option value="" disabled>Choose a template or write your own</option>{templates.map(([label],i)=><option value={i} key={label}>{label}</option>)}</select>
         </label>
