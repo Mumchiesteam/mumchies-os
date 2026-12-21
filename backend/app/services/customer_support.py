@@ -166,6 +166,35 @@ async def lookup_contact_candidate(service, email, phones, names, numbers):
             return Decision("escalate", "contact_match_requires_email_verification", "#" + number.lstrip("#"))
     return None
 
+def tracking_link_only(number, rows):
+    """Only forward a recognised courier URL for a single exact order and AWB."""
+    matches = [r for r in rows if r.get("name") in (number, "#" + number)]
+    if len(matches) != 1:
+        return None
+    order = matches[0]
+    if order.get("cancelledAt") or order.get("displayFulfillmentStatus") != "FULFILLED":
+        return None
+    shipments = [f for f in order.get("fulfillments") or [] if f.get("status") != "CANCELLED"]
+    if len(shipments) != 1 or shipments[0].get("status") != "SUCCESS":
+        return None
+    entries = shipments[0].get("trackingInfo") or []
+    if len(entries) != 1:
+        return None
+    awb = entries[0].get("number") or ""
+    url = entries[0].get("url") or ""
+    if not re.fullmatch(r"[A-Za-z0-9-]{6,40}", awb):
+        return None
+    if url.rstrip("/") not in {
+        f"https://www.delhivery.com/track/package/{awb}",
+        f"https://www.delhivery.com/track-v2/package/{awb}",
+        f"https://mumchies-foods.shiprocket.co/tracking/{awb}",
+        f"https://tracker.shadowfax.in/#/awb/{awb}",
+    }:
+        return None
+    return Decision("send", "order_number_tracking_link", "#" + number,
+                    f"Hello,\n\nTrack your parcel here: {url}\n\nWarm regards,\nTeam Mumchies")
+
+
 async def shopify_decision(email):
     prelim = precheck(email)
     if prelim and prelim.action == "check_customer":
@@ -205,6 +234,7 @@ async def shopify_decision(email):
     phones, names = contact_hints(email)
     service = ShopifyService()
     query = HINT_QUERY if (phones or names) and not numbers else QUERY
+    link_lookup = bool(numbers and explicit_order_numbers(email))
     terms = ["email:" + quote_search(email.sender)]
     if numbers:
         terms.append("(name:" + quote_search("#" + numbers[0]) + " OR name:" + quote_search(numbers[0]) + ")")
@@ -220,6 +250,13 @@ async def shopify_decision(email):
         verified = choose_verified(email, rows, incomplete, narrowed)
         if verified:
             return verified
+        if link_lookup and not incomplete:
+            rows, incomplete = read_connection(await service.graphql(QUERY, {"query": terms[-1]}), "orders")
+            if incomplete:
+                return Decision("escalate", "incomplete_shopify_search")
+            link = tracking_link_only(numbers[0], rows)
+            if link:
+                return link
         if (phones or names) and not incomplete:
             candidate = await lookup_contact_candidate(service, email, phones, names, numbers)
             if candidate:

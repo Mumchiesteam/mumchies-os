@@ -43,3 +43,26 @@ class DeliveryQueries(unittest.IsolatedAsyncioTestCase):
                         reply = customer_ack(result.reason).reply
                         self.assertIn("used at checkout", reply)
                         self.assertNotIn("AWB1234", reply)
+
+    async def test_other_email_link_only(self):
+        email = message("When is the delivery of order 332877", "")
+        row = dict(fulfilled(), name="#332877", email="other@example.com")
+        info = row["fulfillments"][0]["trackingInfo"][0]
+        with patch.object(worker, "ShopifyService") as service:
+            request = service.return_value.graphql = AsyncMock()
+            request.return_value = {"orders": {"nodes": [row], "pageInfo": {"hasNextPage": False}}}
+            for url in ("https://www.delhivery.com/track/package/AWB1234",
+                        "https://www.delhivery.com/track-v2/package/AWB1234",
+                        "https://tracker.shadowfax.in/#/awb/AWB1234/",
+                        "https://mumchies-foods.shiprocket.co/tracking/AWB1234"):
+                info["url"] = url
+                result = await worker.shopify_decision(email)
+                self.assertNotIn("email:", request.call_args.args[1]["query"])
+                self.assertEqual(result.action, "send")
+                self.assertEqual(result.reply, f"Hello,\n\nTrack your parcel here: {url}\n\nWarm regards,\nTeam Mumchies")
+            for rows in ([row, row], [dict(row, name="#332878")], [dict(row, cancelledAt="yes")],
+                         [dict(row, fulfillments=row["fulfillments"] * 2)]):
+                self.assertIsNone(worker.tracking_link_only("332877", rows))
+            for bad in (url + "?token=a", url.replace("AWB1234", "OTHER123"), "https://example.com/AWB1234"):
+                info["url"] = bad
+                self.assertIsNone(worker.tracking_link_only("332877", [row]))
