@@ -328,3 +328,101 @@ def courier_advice(body: dict):
 
 
 # Customer support runs only in the independent scheduled Render job.
+
+
+# Temporary read-only, encrypted carrier label export. Remove after retrieval.
+@app.on_event("startup")
+async def temporary_shadowfax_label_export() -> None:
+    raw_config = os.getenv("TEMP_SHADOWFAX_LABEL_EXPORT", "").strip()
+    if not raw_config or raw_config == "disabled":
+        return
+    import base64
+    import hashlib
+    import json
+    import re
+    from pathlib import Path
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from app.services.courier_platform.shadowfax_http import ShadowfaxHTTPTransport
+    log = logging.getLogger("uvicorn.error")
+
+    def check(value, error):
+        if not value:
+            raise ValueError(error)
+
+    async def run():
+        await asyncio.sleep(3)
+        batch = "invalid"
+        try:
+            cfg = json.loads(raw_config)
+            batch = cfg["batch"]
+            check(re.fullmatch(r"[a-z0-9]{8,32}", batch), "invalid_batch")
+            expiry = datetime.fromisoformat(cfg["expires_at"])
+            check(expiry.tzinfo is not None and datetime.now(timezone.utc) < expiry, "expired")
+            rows = cfg["shipments"]
+            check(len(rows) == 8 and len({r[0] for r in rows}) == 8 and len({r[1] for r in rows}) == 8, "invalid_shipments")
+            check(all(len(r) == 3 and re.fullmatch(r"[0-9]{6}-R1-2212", r[0]) and
+                      re.fullmatch(r"SF[0-9]{8,16}", r[1]) and str(r[2]).isdigit() for r in rows), "invalid_identity")
+            public_key = serialization.load_der_public_key(base64.b64decode(cfg["public_key"], validate=True))
+            check(isinstance(public_key, rsa.RSAPublicKey) and public_key.key_size >= 2048, "invalid_key")
+            disk = Path("/var/data/mumchies")
+            mounted = os.path.ismount(disk)
+            if not mounted and Path("/proc/self/mountinfo").is_file():
+                mounted = any(len(line.split()) > 4 and line.split()[4] == str(disk) for line in Path("/proc/self/mountinfo").read_text().splitlines())
+            check(disk.is_dir() and mounted, "disk_not_mounted")
+            marker = disk / (".sf-label-export-" + hashlib.sha256(raw_config.encode()).hexdigest()[:24])
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            token = settings.shadowfax_effective_token
+            base = str(settings.shadowfax_base_url or "").rstrip("/")
+            check(bool(token) and base == "https://dale.shadowfax.in/api", "not_production")
+            transport = ShadowfaxHTTPTransport(token=token, base_url=base)
+        except FileExistsError:
+            log.warning("SF_LABEL_META %s already_claimed", batch)
+            return
+        except Exception as err:
+            log.warning("SF_LABEL_META %s guard_failed %s", batch, type(err).__name__)
+            return
+
+        complete = 0
+        async with background_job("temporary_shadowfax_label_export", heavy=True):
+            for ref, awb, cod in rows:
+                try:
+                    check(datetime.now(timezone.utc) < expiry, "expired")
+                    tracked = await transport.track_shipment({"awb": awb})
+                    detail = tracked["provider_response"]["order_details"]
+                    check(tracked["awb"] == awb and tracked["client_order_id"] == ref and
+                          str(detail.get("payment_mode")).casefold() == "cod" and
+                          float(detail.get("cod_amount")) == float(cod), "identity_mismatch")
+                    # Official label generation endpoint for this AWB, not a booking or dispatch action.
+                    try:
+                        label_bytes, mime = await transport.generate_label(awb)
+                    except Exception:
+                        await asyncio.sleep(2)
+                        label_bytes, mime = await transport.generate_label(awb)
+                    check(mime in ("application/pdf", "image/png") and 100 < len(label_bytes) <= 3 * 1024 * 1024, "label_format_or_size")
+                    aes = AESGCM.generate_key(bit_length=256)
+                    nonce = os.urandom(12)
+                    aad = (batch + "|" + awb).encode()
+                    enc = AESGCM(aes).encrypt(nonce, label_bytes, aad)
+                    wrapped = public_key.encrypt(aes, padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+                    encoded = base64.b64encode(enc).decode("ascii")
+                    # Only recipient-encrypted payload ever enters private application logs.
+                    # The private decryption key is not on Render, in Git or in these logs.
+                    chunks = [encoded[i:i+1800] for i in range(0, len(encoded), 1800)]
+                    meta = {"awb": awb, "ref": ref, "mime": mime, "bytes": len(label_bytes),
+                            "sha256": hashlib.sha256(label_bytes).hexdigest(), "count": len(chunks),
+                            "key": base64.b64encode(wrapped).decode("ascii"), "nonce": base64.b64encode(nonce).decode("ascii")}
+                    log.warning("SF_LABEL_META %s %s", batch, json.dumps(meta, separators=(",", ":")))
+                    for index, piece in enumerate(chunks):
+                        log.warning("SF_LABEL_DATA %s %s %d %s", batch, awb, index, piece)
+                    complete += 1
+                    del label_bytes, enc, encoded, chunks, aes
+                except Exception as err:
+                    log.warning("SF_LABEL_META %s %s", batch, json.dumps({"awb": awb, "error_type": type(err).__name__,
+                        "http_status":getattr(err,"http_status",None)}, separators=(",", ":")))
+                await asyncio.sleep(0.5)
+        log.warning("SF_LABEL_META %s %s", batch, json.dumps({"finished": True, "complete": complete, "expected": len(rows)}))
+
+    app.state.temporary_shadowfax_label_export_task = asyncio.create_task(run())
