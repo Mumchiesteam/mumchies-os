@@ -69,6 +69,17 @@ class SupportWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('email:"buyer@example.com"',variables["query"])
         self.assertIn('name:"#333123"',variables["query"])
 
+    async def test_courier_notification_is_visible_and_never_replied(self):
+        mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message(sender="sf360.support@shadowfax.in"));mailbox.reply=AsyncMock()
+        with patch.object(worker,"ShopifyService") as shopify:
+            await worker.process(mailbox,Item("1","2",NOW),set())
+            shopify.assert_not_called()
+        mailbox.reply.assert_not_awaited()
+        with self.sessions() as db:
+            row=db.scalar(select(SupportMessage))
+            self.assertEqual((row.status,row.reason,row.sender),("no_action_required","courier_notification","sf360.support@shadowfax.in"))
+            self.assertTrue(row.subject)
+
     async def test_auto_send_once_even_if_polled_twice(self):
         mailbox=FakeMailbox();mailbox.read=AsyncMock(return_value=message());mailbox.reply=AsyncMock()
         item=Item("1","2",NOW)

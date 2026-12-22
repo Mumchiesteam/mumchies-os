@@ -61,12 +61,16 @@ def known(provider, remote):
 
 def claim(mailbox, email, decision):
     status = {"ignore":"ignored", "escalate":"open", "send":"sending", "send_escalate":"sending"}[decision.action]
+    if decision.action == "ignore" and decision.reason == "courier_notification":
+        status = "no_action_required"
     if status == "sending" and mode() != "live": status = "open" if decision.action == "send_escalate" else "would_send"
     with SessionLocal() as db:
         item = SupportMessage(id=email.fingerprint, provider=email.provider, remote_id=email.remote_id,
           thread_id=email.thread_id, mailbox=mailbox, sender=email.sender if status!="ignored" else None,
-          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status in {"open", "sending"} or decision.action=="send_escalate" else None,
+          subject=email.subject if status!="ignored" else None, excerpt=email.body[:5000] if status in {"open", "sending", "no_action_required"} or decision.action=="send_escalate" else None,
           order_number=decision.order_number, status=status, reason=decision.reason,
+          resolved_by="Mumchies OS" if status=="no_action_required" else None,
+          resolution="Courier notification — no action required" if status=="no_action_required" else None,
           created_at=email.received_at or now(), updated_at=now())
         db.add(item)
         try: db.commit()

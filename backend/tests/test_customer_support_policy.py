@@ -109,6 +109,13 @@ if __name__ == "__main__":
     unittest.main()
 
 class NoticeTests(unittest.TestCase):
+    def test_exact_courier_senders_regardless_of_subject(self):
+        for sender in ("lops_ndr@shiprocket.com", "website.queries@shadowfax.in", "sf360.support@shadowfax.in"):
+            for provider in ("gmail", "zoho"):
+                result = precheck(message(sender=sender.upper(), subject="Urgent refund #333123", provider=provider, attachment=True))
+                self.assertEqual((result.action, result.reason), ("ignore", "courier_notification"))
+        self.assertNotEqual(getattr(precheck(message(sender="other@shadowfax.in")), "reason", None), "courier_notification")
+
     def test_sender_and_template_must_match(self):
         for sender, subject in [
             ("info@net.shiprocket.in","Your COD Remittance has been initiated"),

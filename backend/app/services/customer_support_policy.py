@@ -174,6 +174,12 @@ def amendment_ack(email, order_number=""):
 def ask_how_to_help():
     return Decision("send", "clarify_support_intent", "", "Hi,\n\nThanks for reaching out to Mumchies! Could you please tell us how we can help? If this relates to an order, please include your order number or the mobile number used at checkout, if not already provided.\n\nWarm regards,\nTeam Mumchies")
 
+NO_ACTION_SENDERS = frozenset({
+    "lops_ndr@shiprocket.com",
+    "website.queries@shadowfax.in",
+    "sf360.support@shadowfax.in",
+})
+
 NOTICE_SUBJECTS = {
     "lops_ndr@shiprocket.com": r"\d+ urgent delivery, pfb voc attached",
     "store+65300856910@t.shopifyemail.com": r"daily orders report \(last 60 days\) - [0-9T:Z.-]+",
@@ -184,6 +190,8 @@ NOTICE_SUBJECTS = {
 }
 
 def precheck(email):
+    if email.sender.casefold() in NO_ACTION_SENDERS:
+        return Decision("ignore", "courier_notification")
     pattern = NOTICE_SUBJECTS.get(email.sender.casefold())
     if pattern and re.fullmatch(pattern, email.subject.strip(), re.I):
         return Decision("ignore", "business_notification")

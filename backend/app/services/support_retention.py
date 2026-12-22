@@ -2,12 +2,13 @@
 from datetime import timedelta
 import re
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update, func, or_
 from app.models.customer_support import SupportMessage as Message, SupportState
-from app.services.customer_support_policy import NOTICE_SUBJECTS
+from app.services.customer_support_policy import NOTICE_SUBJECTS, NO_ACTION_SENDERS
 
 RETENTION = timedelta(days=10)
 TRIAGE_KEY = "notice_triage_v1"
+COURIER_TRIAGE_KEY = "courier_sender_triage_v1"
 
 
 def maintain_queue(sessions, instant):
@@ -17,6 +18,14 @@ def maintain_queue(sessions, instant):
         ).order_by(Message.created_at).limit(500)
         db.execute(delete(Message).where(Message.id.in_(expired))
                    .execution_options(synchronize_session=False))
+        if not db.get(SupportState, COURIER_TRIAGE_KEY):
+            db.execute(update(Message).where(
+                Message.status == "open", func.lower(Message.sender).in_(NO_ACTION_SENDERS),
+                or_(Message.reply_state.is_(None), Message.reply_state.notin_(("queued", "sending")))
+            ).values(status="no_action_required", reason="courier_notification",
+                     resolved_by="Mumchies OS", resolution="Courier notification — no action required",
+                     updated_at=instant))
+            db.add(SupportState(key=COURIER_TRIAGE_KEY, value="done", updated_at=instant))
         if not db.get(SupportState, TRIAGE_KEY):
             notices = db.scalars(select(Message).where(
                 Message.status == "open", Message.sender.in_(tuple(NOTICE_SUBJECTS))

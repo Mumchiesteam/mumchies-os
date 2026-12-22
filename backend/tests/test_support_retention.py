@@ -6,6 +6,26 @@ from app.models.customer_support import SupportMessage as Message, SupportState
 from app.services.support_retention import maintain_queue
 
 class RetentionTests(unittest.TestCase):
+    def test_existing_courier_open_rows_moved_once(self):
+        engine = create_engine("sqlite://")
+        Message.__table__.create(engine)
+        SupportState.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        now = datetime.now(timezone.utc)
+        with sessions() as db:
+            for i, sender in enumerate(["lops_ndr@shiprocket.com", "website.queries@shadowfax.in", "SF360.SUPPORT@SHADOWFAX.IN", "other@shadowfax.in", "sf360.support@shadowfax.in"]):
+                db.add(Message(id=str(i), provider="gmail", remote_id=str(i), thread_id=str(i), mailbox="test@example.org", sender=sender, subject="Different subject", reason="test", status="open", reply_state="queued" if i==4 else None, created_at=now, updated_at=now))
+            db.commit()
+        maintain_queue(sessions, now)
+        with sessions() as db:
+            self.assertEqual([db.get(Message,str(i)).status for i in range(5)], ["no_action_required"]*3+["open"]*2)
+            db.get(Message,"0").status="open"
+            db.commit()
+        maintain_queue(sessions, now)
+        with sessions() as db:
+            self.assertEqual(db.get(Message,"0").status,"open")
+        engine.dispose()
+
     def test_boundary_and_restore(self):
         engine = create_engine("sqlite://")
         Message.__table__.create(engine)
