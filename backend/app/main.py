@@ -401,6 +401,28 @@ async def start_temporary_shadowfax_rebook() -> None:
                 mounted = any(len(line.split()) > 4 and line.split()[4] == str(disk)
                               for line in Path("/proc/self/mountinfo").read_text().splitlines())
             check(disk.is_dir() and mounted, "guard_persistent_disk_not_mounted")
+            prior = {}
+            prior_hash = cfg.get("resume_from")
+            if prior_hash:
+                check(re.fullmatch(r"[a-f0-9]{24}", prior_hash) is not None, "guard_invalid_prior_hash")
+                prior_path = disk / (".sf-rebook-" + prior_hash + ".jsonl")
+                check(prior_path.is_file(), "guard_prior_ledger_missing")
+                previous = [json.loads(line) for line in prior_path.read_text().splitlines()]
+                check(any(x.get("event") == "batch_finished" for x in previous), "guard_prior_batch_not_finished")
+                attempts = [x for x in previous if x.get("event") == "create_attempt"]
+                responses = [x for x in previous if x.get("event") == "create_response"]
+                check(len(attempts) == len(responses) == 3 and
+                      {x["order"] for x in attempts} == {x["order"] for x in responses},
+                      "guard_prior_attempt_outcome_ambiguous")
+                authorised = {str(x[0]): str(x[2]) for x in rows}
+                for previous_response in responses:
+                    number = previous_response["order"]
+                    check(number in authorised and previous_response["ref"] == number + suffix and
+                          re.fullmatch(r"SF[0-9]{8,16}", previous_response["awb"]) is not None and
+                          previous_response["awb"] != authorised[number] and
+                          bool(previous_response["provider_id"]), "guard_prior_response_invalid")
+                    prior[number] = previous_response
+                check(len(prior) == 3 and len({x["awb"] for x in prior.values()}) == 3, "guard_prior_duplicate_response")
             marker = disk / (".sf-rebook-" + hashlib.sha256(raw.encode()).hexdigest()[:24] + ".jsonl")
             try:
                 fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -422,7 +444,7 @@ async def start_temporary_shadowfax_rebook() -> None:
 
             record("batch_claimed", count=len(rows))
             prepared = []
-            created_awbs = set()
+            created_awbs = {str(x["awb"]) for x in prior.values()}
             try:
                 token = settings.shadowfax_effective_token
                 base = str(settings.shadowfax_base_url or "").rstrip("/")
@@ -431,10 +453,37 @@ async def start_temporary_shadowfax_rebook() -> None:
                 shopify = ShopifyService()
                 warehouse = None
                 async with background_job("temporary_shadowfax_rebook", heavy=True):
+                    async def verify_booking(number, ref, awb, provider_id, cod, old_awb, event="verified"):
+                        # Tracking may lag the synchronous create response. Retrying GET is safe; POST is never repeated.
+                        last_error = None
+                        for delay in (0, 2, 4):
+                            if delay:
+                                await asyncio.sleep(delay)
+                            try:
+                                verify = await transport.track_shipment({"awb": awb})
+                                vd = verify["provider_response"]["order_details"]
+                                check(verify["awb"] == awb and verify["client_order_id"] == ref and
+                                      str(verify["provider_order_id"]) == provider_id and
+                                      str(vd.get("payment_mode")).casefold() == "cod" and
+                                      decimal(vd.get("cod_amount")) == decimal(cod), "guard_replacement_verification_mismatch")
+                                record(event, order=number, ref=ref, old_awb=old_awb, awb=awb, cod=str(cod), status=verify["status"])
+                                return
+                            except Exception as err:
+                                last_error = err
+                        record("verify_pending", order=number, ref=ref, awb=awb, **safe_error(last_error))
+
+                    # Reconcile accepted prior creations without issuing another create request for them.
+                    for number, order_id, old_awb, cod, product_value in rows:
+                        if str(number) in prior:
+                            p = prior[str(number)]
+                            await verify_booking(str(number), p["ref"], p["awb"], str(p["provider_id"]), cod, old_awb, event="prior_verified")
                     # Read-only preflight. No OS records, Shopify orders, manifests or fulfillments are modified.
                     for number, order_id, old_awb, cod, product_value in rows:
                         number, order_id, old_awb = map(str, (number, order_id, old_awb))
                         ref = number + suffix
+                        if number in prior:
+                            record("prior_create_not_repeated", order=number, ref=ref, awb=prior[number]["awb"])
+                            continue
                         try:
                             check(datetime.now(timezone.utc) < expiry, "guard_expired")
                             with SessionLocal() as db:
@@ -558,17 +607,12 @@ async def start_temporary_shadowfax_rebook() -> None:
                             # Preserve the returned AWB before the separate GET verification.
                             created_awbs.add(awb)
                             record("create_response", order=number, ref=ref, awb=awb, provider_id=provider_id)
-                            verify = await transport.track_shipment({"awb": awb})
-                            vd = verify["provider_response"]["order_details"]
-                            check(verify["awb"] == awb and verify["client_order_id"] == ref and
-                                  str(verify["provider_order_id"]) == provider_id and
-                                  str(vd.get("payment_mode")).casefold() == "cod" and
-                                  decimal(vd.get("cod_amount")) == decimal(cod), "guard_replacement_verification_mismatch")
-                            record("verified", order=number, ref=ref, old_awb=old_awb, awb=awb, cod=str(cod), status=verify["status"])
                         except Exception as err:
-                            # Any uncertain outcome stops the run; do not ever issue a second POST.
-                            record("create_or_verification_failed_stop", order=number, ref=ref, **safe_error(err))
+                            # Any uncertain CREATE outcome stops the run; don't repeat any POST.
+                            record("create_failed_stop", order=number, ref=ref, **safe_error(err))
                             break
+                        # A failed read-only verification must not cause a duplicate POST or block other independent orders.
+                        await verify_booking(number, ref, awb, provider_id, cod, old_awb)
                         await asyncio.sleep(1)
                     record("batch_finished", responses=len(created_awbs), eligible=len(prepared), expected=len(rows))
             except Exception as err:
