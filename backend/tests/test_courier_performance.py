@@ -142,3 +142,13 @@ def test_courier_round_trip():
         json={**data, "status": "closed", "closure_date": "2026-12-03"},
     ).is_success
     assert c.get(url + "/actions").json()[0]["status"] == "closed"
+
+
+def test_template_detects_all_fields():
+    raw = (
+        b"AWB,Order ID,Shiprocket partner,Booking date,Shipment status,Status updated,"
+        b"Pickup date,Promised date,Delivery date,Exception reason,NDR recorded,"
+        b"Pickup scan failed,Total billed,Payment mode,Expected COD,Total remitted,UTR / reference\n"
+    )
+    plan = cp.parse(raw, "template.csv", 0, 1, None)
+    assert plan["suggested"] == {k: i for i, k in enumerate(cp.FIELDS)}

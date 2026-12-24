@@ -102,7 +102,7 @@ FIELDS = {
     "status": "current status|shipment status|latest status|order status|tracking status|delivery status",
     "asof": "status updated|updated at|last updated|last status update|status date|last update date|event date|last scan date",
     "pickup": "pickup date|picked up at|actual pickup date|pickup datetime|pick up date|first pickup date|pickup time|picked up date",
-    "due": "edd|estimated delivery date|expected delivery date|promised delivery date|original edd|promise date|sla date",
+    "due": "edd|estimated delivery date|expected delivery date|promised delivery date|original edd|promise date|promised date|sla date",
     "delivered": "delivered at|delivery date|delivered date|actual delivery date|delivery datetime",
     "reason": "failure reason|exception reason|remarks|last remarks|status remarks|rto reason|exception|undelivered reason",
     "ndr": "ndr recorded|ndr flag|ndr date|ndr count|first ndr date|ndr attempts|is ndr|ndr reason",
