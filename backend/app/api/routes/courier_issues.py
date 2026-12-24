@@ -16,7 +16,7 @@ from app.models.user import User
 
 router = APIRouter(prefix="/courier-issues", tags=["courier-issues"])
 
-ISSUE_TYPES = ["Damaged Return", "Lost Shipment", "RTO Issue", "Delivery Issue", "Fake Delivery Attempt", "Weight Dispute", "Billing / Charge Dispute", "Claim / Refund Pending", "Other"]
+ISSUE_TYPES = ["Missing Pickup Scan", "Rebooking", "Replacement Shipment", "Customer Impact", "COD Reconciliation", "Damaged Return", "Lost Shipment", "RTO Issue", "Delivery Issue", "Fake Delivery Attempt", "Weight Dispute", "Billing / Charge Dispute", "Claim / Refund Pending", "Other"]
 COURIERS = ["Shiprocket", "Delhivery", "Shadowfax", "Other"]
 
 

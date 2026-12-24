@@ -14,3 +14,5 @@ google-auth==2.40.3
 google-api-python-client==2.177.0
 
 cryptography==46.0.5
+
+xlrd==2.0.2

@@ -1,3 +1,5 @@
+import { lazy, Suspense } from 'react'
+const CourierPerformance = lazy(() => import('./components/CourierPerformance'))
 import { CheckoutRecovery } from './components/CheckoutRecovery'
 import { trackingLink } from './utils/tracking'
 import type { ReactNode } from 'react'
@@ -131,7 +133,7 @@ const newCourierSession = (orderId: string, generation: number): CourierSession 
   selectedKey: null, selectingKey: null, error: '', warnings: [],
 })
 
-const navItems = ['Dashboard', 'Orders', 'Analytics', 'NDR', 'Checkout Recovery', 'Customer Support', 'Reconciliation', 'Reports', 'Settings'] as const
+const navItems = ['Dashboard', 'Orders', 'Analytics', 'Couriers', 'NDR', 'Checkout Recovery', 'Customer Support', 'Reconciliation', 'Reports', 'Settings'] as const
 export const workspaceLoadsForPage = (page: typeof navItems[number]) => ({
   orders: page === 'Orders',
   reconciliation: page === 'Reconciliation',
@@ -252,7 +254,7 @@ function App() {
   const currentPath = typeof window === 'undefined' ? '' : window.location.pathname
   const initialReportPath = currentPath.startsWith('/reports') ? currentPath : ''
   const initialNdrCase = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('ndr_case')
-  const [activePage, setActivePage] = useState<typeof navItems[number]>(initialReportPath ? 'Reports' : initialNdrCase ? 'NDR' : 'Dashboard')
+  const [activePage, setActivePage] = useState<typeof navItems[number]>((typeof window !== 'undefined' && window.location.hash === '#couriers') ? 'Couriers' : initialReportPath ? 'Reports' : initialNdrCase ? 'NDR' : 'Dashboard')
   const [reportPath, setReportPath] = useState(initialReportPath || '/reports')
   const [reconciliationSection, setReconciliationSection] = useState<'reconciliation' | 'courier_issues'>('reconciliation')
   const [orders, setOrders] = useState<Order[]>([])
@@ -1041,7 +1043,7 @@ function App() {
   useEffect(() => {
     const onPopState = () => {
       const path = window.location.pathname
-      if (path.startsWith('/reports')) {
+      if (window.location.hash === '#couriers') { setActivePage('Couriers') } else if (path.startsWith('/reports')) {
         setReportPath(path)
         setActivePage('Reports')
       } else {
@@ -1055,7 +1057,8 @@ function App() {
   const visiblePages = navItems.filter(item => (item !== 'Settings' || authUser?.role === 'owner'))
   const openPage = (item: typeof navItems[number]) => {
     if (item === 'Reports') return navigateReports('/reports')
-    if (window.location.pathname.startsWith('/reports')) window.history.pushState({}, '', '/')
+    if (item === 'Couriers') window.history.pushState({}, '', '/#couriers')
+    else if (window.location.pathname.startsWith('/reports') || window.location.hash === '#couriers') window.history.pushState({}, '', '/')
     setActivePage(item)
   }
 
@@ -1109,6 +1112,7 @@ function App() {
         {activePage === 'Analytics' && <AnalyticsPage showDiagnostics={['owner', 'admin'].includes(authUser?.role || '')} />}
         {activePage === 'Settings' && authUser?.role === 'owner' && <UsersPage />}
         {activePage === 'Checkout Recovery' && <CheckoutRecovery canImport={['owner','admin'].includes(authUser?.role || '')} />}
+        {activePage === 'Couriers' && authUser && <Suspense fallback={<p>Loading couriers…</p>}><CourierPerformance user={authUser} /></Suspense>}
         {activePage === 'NDR' && <NDRPage />}
         {activePage === 'Customer Support' && authUser && <CustomerSupportPage />}
         {activePage === 'Reports' && <ReportsPage path={reportPath} navigate={navigateReports} />}
