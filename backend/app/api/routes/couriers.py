@@ -20,7 +20,7 @@ from app.db.session import SessionLocal, get_db
 from app.core.config import settings
 from app.core.identity import current_actor, current_user
 from app.repositories.shiprocket import get_shipment, snapshot as shipment_snapshot, upsert_shipment
-from app.models.shiprocket import ShiprocketShipment
+from app.models.shiprocket import BookingReservation, ShiprocketShipment
 from app.schemas.orders import ShopifyOrder
 from app.services.order_operations import OrderOperationsStore
 from app.services.delhivery import DelhiveryError, DelhiveryService
@@ -28,7 +28,7 @@ from app.services.courier_platform import ProviderError, courier_registry
 from app.services.courier_platform.adapters import ShadowfaxAdapter
 from app.services.courier_platform.shadowfax_http import reset_shadowfax_outbound_observer, set_shadowfax_outbound_observer
 from app.services.courier_platform.service import CourierPlatformService
-from app.services.shipment_status import has_existing_shipment_evidence, has_persisted_provider_booking_evidence, has_uncertain_provider_booking
+from app.services.shipment_status import has_existing_shipment_evidence, has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder
 from app.services.shiprocket import (
     BookingEligibilityResult,
     CourierQuote,
@@ -1612,6 +1612,23 @@ async def _request_new_shiprocket_pickup(service, result, shipment, order_id, ac
     return outcome
 
 
+async def _verify_unassigned_shiprocket_placeholder(order, shipment):
+    """Fresh exact-ID read before reopening a booking; never release on an ambiguous response."""
+    service = ShiprocketService()
+    upstream = await service.order_details(str(shipment["shiprocket_order_id"]))
+    shipment_id, awb = service._upstream_shipment(upstream)
+    evidence, ambiguous = _shiprocket_cleanup_usage_evidence(upstream)
+    if (
+        str(upstream.get("id") or "") != str(shipment["shiprocket_order_id"])
+        or str(upstream.get("channel_order_id") or "").strip() != str(order.order_number).strip()
+        or str(shipment_id or "") != str(shipment["shipment_id"])
+        or str(upstream.get("status") or "").strip().casefold() != "new"
+        or awb or evidence or ambiguous
+        or bool(upstream.get("awb") or upstream.get("awb_code") or upstream.get("courier_id") or upstream.get("courier_name"))
+    ):
+        raise HTTPException(status_code=409, detail="Shiprocket has not confirmed an unused New shipment. Refresh or reconcile it before booking; no duplicate was created.")
+
+
 async def shiprocket_book_shipment(
     order_id: str, payload: BookingPayload, db: Session, operator: str = "Mumchies OS",
     *, background_tasks: BackgroundTasks | None = None, response: Response | None = None,
@@ -1639,16 +1656,15 @@ async def shiprocket_book_shipment(
         stages["booking_context_load"] = (time.perf_counter() - stage_started) * 1000
         package = PackageDetailsPayload.model_validate(payload.model_dump())
         existing = local_shipment
-        if existing and has_persisted_provider_booking_evidence(shipment_snapshot(existing)):
-            return {"provider": existing.provider or "shiprocket", "existing": True, "shipment": shipment_snapshot(existing)}
-        if existing and has_uncertain_provider_booking(shipment_snapshot(existing)):
+        if existing and has_uncertain_provider_booking(shipment_snapshot(existing)) and not existing.awb:
             if existing.provider == "delhivery":
-                from app.models.shiprocket import BookingReservation
                 previous = db.get(BookingReservation, order_id)
                 reason = _delhivery_balance_error(getattr(previous, "error", None))
                 if reason:
                     raise HTTPException(status_code=409, detail=reason)
             raise HTTPException(status_code=409, detail="A submitted booking request has an uncertain outcome. Reconcile it before retrying.")
+        if existing and has_persisted_provider_booking_evidence(shipment_snapshot(existing)):
+            return {"provider": existing.provider or "shiprocket", "existing": True, "shipment": shipment_snapshot(existing)}
 
         # Backend duplicate-booking guard: reject outright (not just via eligibility) if any
         # reliable source - local shipment, Shopify fulfilment status/tags - already shows an
@@ -1676,8 +1692,20 @@ async def shiprocket_book_shipment(
         provider = str(selected.get("provider") or "shiprocket").lower()
         if payload.provider and payload.provider.lower() != provider:
             raise HTTPException(status_code=400, detail="Requested provider does not match the stored courier selection.")
+        verified_placeholder_key = None
+        if is_unassigned_shiprocket_placeholder(shipment):
+            # Capture the reservation key before external I/O so a competing request
+            # cannot release a newer successful reservation using stale evidence.
+            previous = db.get(BookingReservation, order_id)
+            if previous and previous.state == "succeeded":
+                if previous.provider != "shiprocket":
+                    raise HTTPException(status_code=409, detail="Previous booking requires reconciliation before retrying.")
+                verified_placeholder_key = previous.idempotency_key
+            await _verify_unassigned_shiprocket_placeholder(order, shipment)
         try:
-            reservation = reserve_booking(db, order_id, provider, context.context_hash)
+            reservation = (reserve_booking(db, order_id, provider, context.context_hash,
+                                           verified_placeholder_key=verified_placeholder_key)
+                           if verified_placeholder_key else reserve_booking(db, order_id, provider, context.context_hash))
         except BookingReserved as error:
             raise HTTPException(status_code=409, detail=f"Booking is already {error}. Refresh or reconcile; no second provider request was sent.") from error
         if provider == "shadowfax":
@@ -1778,6 +1806,14 @@ async def shiprocket_book_shipment(
         upsert_shipment(db, order_id, shopify_fulfillment_sync_status="pending", shopify_fulfillment_sync_error=None)
         canonical = shipment_snapshot(get_shipment(db, order_id))
         stages["canonical_readback_and_label_state"] = (time.perf_counter() - stage_started) * 1000
+        if not canonical.get("awb"):
+            # An accepted provider order without an assigned AWB is not success.
+            # An ambiguous assignment must be reconciled before another POST.
+            upsert_shipment(db, order_id, booking_status="booking_uncertain",
+                            booking_confidence="uncertain", reconciliation_status="pending",
+                            reconciliation_error="Shiprocket did not return an AWB.")
+            booking_finished(db, order_id, state="uncertain", error="Shiprocket did not return an AWB.")
+            raise HTTPException(status_code=409, detail="Shiprocket did not return an AWB. Refresh/reconcile the shipment before another booking attempt.")
         if background_tasks is not None:
             background_tasks.add_task(_run_post_booking_work, order_id, order.order_number, order.shopify_graphql_id, "shiprocket", actor)
         booking_finished(db, order_id, state="succeeded")

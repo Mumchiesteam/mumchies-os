@@ -234,3 +234,57 @@ async def test_provider_success_local_persistence_failure_is_distinct_and_never_
     assert caught.value.safe_details["rebooking_safe"] is False
     assert caught.value.safe_details["shipment_id"] == "SR-SHIPMENT"
     assert broken.rolled_back and not assigned
+
+
+def test_unassigned_shiprocket_new_placeholder_is_bookable_but_real_usage_is_not():
+    from app.services.shipment_status import is_unassigned_shiprocket_placeholder
+    row = {"provider": "shiprocket", "booking_status": "pending_awb", "latest_status": "NEW",
+           "shiprocket_order_id": "123", "shipment_id": "456"}
+    service = ShiprocketService(email="x", password="x", pickup_location="Warehouse")
+    assert is_unassigned_shiprocket_placeholder(row)
+    for payment in ("paid", "pending"):
+        result = service.evaluate_booking_eligibility(eligible_order(payment), eligible_ops(), row)
+        assert result.eligible and not result.shipment_exists
+    for extra in ({"awb": "A"}, {"courier_id": "42"}, {"booked_at": "2026-12-26"},
+                  {"booking_confidence": "uncertain"}, {"latest_status": "PICKUP SCHEDULED"},
+                  {"provider": "shadowfax"}, {"shopify_fulfillment_id": "F"}):
+        assert has_persisted_provider_booking_evidence({**row, **extra})
+    fulfilled = eligible_order("paid")
+    fulfilled.fulfillment_status = "fulfilled"
+    assert not service.evaluate_booking_eligibility(fulfilled, eligible_ops(), row).eligible
+
+
+def test_only_exact_verified_legacy_reservation_can_be_reopened(db):
+    from app.services.reliability_state import BookingReserved, reserve_booking, booking_submitted, booking_finished
+    first = reserve_booking(db, "placeholder", "shiprocket", "context")
+    old_key = first.idempotency_key
+    booking_submitted(db, "placeholder")
+    booking_finished(db, "placeholder", state="succeeded")
+    with pytest.raises(BookingReserved):
+        reserve_booking(db, "placeholder", "shiprocket", "context")
+    second = reserve_booking(db, "placeholder", "delhivery", "new-context", verified_placeholder_key=old_key)
+    assert second.idempotency_key != old_key and second.state == "reserved"
+    booking_submitted(db, "placeholder")
+    booking_finished(db, "placeholder", state="succeeded")
+    with pytest.raises(BookingReserved):
+        reserve_booking(db, "placeholder", "shiprocket", "context", verified_placeholder_key=old_key)
+
+
+@pytest.mark.anyio
+async def test_placeholder_preflight_fails_closed_on_awb_or_mismatch(monkeypatch):
+    from fastapi import HTTPException
+    from app.api.routes.couriers import _verify_unassigned_shiprocket_placeholder
+    order = SimpleNamespace(order_number="100")
+    row = {"shiprocket_order_id": "123", "shipment_id": "456"}
+    upstream = {"id": 123, "channel_order_id": "100", "status": "NEW", "shipments": [{"id": 456}]}
+    async def details(self, _id):
+        return upstream
+    monkeypatch.setattr(ShiprocketService, "order_details", details)
+    await _verify_unassigned_shiprocket_placeholder(order, row)
+    upstream["shipments"][0]["awb"] = "ACTUAL-AWB"
+    with pytest.raises(HTTPException, match="unused New shipment"):
+        await _verify_unassigned_shiprocket_placeholder(order, row)
+    upstream["shipments"][0].pop("awb")
+    upstream["channel_order_id"] = "101"
+    with pytest.raises(HTTPException, match="unused New shipment"):
+        await _verify_unassigned_shiprocket_placeholder(order, row)

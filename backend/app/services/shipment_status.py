@@ -87,9 +87,29 @@ def customer_cancellation_requires_action(order: Any, shipment: dict[str, Any] |
     return fulfillment not in impossible and not any(value in provider_status for value in lifecycle)
 
 
+def is_unassigned_shiprocket_placeholder(shipment: dict[str, Any] | None) -> bool:
+    """Only a Shiprocket NEW / pending-AWB placeholder, with no positive usage evidence."""
+    row = shipment or {}
+    return (
+        _text(row.get("provider")) == "shiprocket"
+        and _text(row.get("booking_status")) == "pending_awb"
+        and _text(row.get("latest_status")) == "new"
+        and bool(_text(row.get("shiprocket_order_id")) and _text(row.get("shipment_id")))
+        and _text(row.get("normalized_status")) in {"", "new", "created"}
+        and not any(_text(row.get(key)) for key in (
+            "awb", "tracking_number", "shopify_tracking_number", "shopify_fulfillment_id",
+            "booked_at", "courier_id", "courier_name", "courier_service", "tracking_url",
+            "label_url", "manifested_at", "dispatch_status", "latest_tracking_at",
+            "terminal_status", "delivered_at", "booking_confidence", "reconciliation_status",
+        ))
+    )
+
+
 def has_persisted_provider_booking_evidence(shipment: dict[str, Any] | None) -> bool:
     """A placeholder row or upstream order created before courier assignment is not booked."""
     shipment = shipment or {}
+    if is_unassigned_shiprocket_placeholder(shipment):
+        return False
     if any(str(shipment.get(key) or "").strip() for key in ("awb", "tracking_number", "shopify_tracking_number", "shipment_id")):
         return True
     return bool(
@@ -159,6 +179,8 @@ def derive_operational_status(order: Any, operations: dict[str, Any] | None, shi
         return CUSTOMER_CANCELLATION_STATUS
     # A Shiprocket order ID only proves that an order exists upstream. Engage sync stores that
     # ID before courier assignment, so booking evidence requires an actual shipment/AWB.
+    if _text((shipment or {}).get("provider")) == "shiprocket" and has_uncertain_provider_booking(shipment) and not (shipment or {}).get("awb"):
+        return "Needs Review"
     if has_persisted_provider_booking_evidence(shipment):
         return "Booked"
     if "ndr" in tags:
