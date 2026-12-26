@@ -24,6 +24,17 @@ const isNdr = (order: Order) => shipmentStates(order).some(value => /\b(ndr|unde
 export const isBooked = (order: Order) => {
   const shipment = order.shipment
   if (!shipment) return false
+  const text = (value: unknown) => String(value ?? '').trim().toLowerCase()
+  const unassignedShiprocket = text(shipment.provider) === 'shiprocket'
+    && text(shipment.booking_status) === 'pending_awb' && text(shipment.latest_status) === 'new'
+    && Boolean(text(shipment.shiprocket_order_id) && text(shipment.shipment_id))
+    && ['', 'new', 'created'].includes(text(shipment.normalized_status))
+    && ![shipment.awb, shipment.shopify_tracking_number, shipment.shopify_fulfillment_id,
+      shipment.booked_at, shipment.courier_id, shipment.courier_name, shipment.courier_service,
+      shipment.tracking_url, shipment.label_url, shipment.manifested_at, shipment.dispatch_status,
+      shipment.latest_tracking_at, shipment.terminal_status, shipment.delivered_at,
+      shipment.booking_confidence, shipment.reconciliation_status].some(value => Boolean(text(value)))
+  if (unassignedShiprocket) return false
   if (shipment.awb || shipment.shopify_tracking_number || shipment.shipment_id) return true
   return Boolean(shipment.provider_order_id && ['booked', 'complete', 'completed', 'awb_assigned'].includes(String(shipment.booking_status || '').toLowerCase()))
 }

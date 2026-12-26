@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.repositories.shiprocket import get_shipment, snapshot, upsert_shipment
-from app.services.shipment_status import customer_cancellation_requires_action, derive_operational_status, has_current_verified_address, has_existing_shipment_evidence, has_persisted_provider_booking_evidence
+from app.services.shipment_status import customer_cancellation_requires_action, derive_operational_status, has_current_verified_address, has_existing_shipment_evidence, has_persisted_provider_booking_evidence, has_uncertain_provider_booking
 from app.services.courier_platform.models import TrackingResult
 from app.services.courier_platform.status import is_terminal, normalize_status
 from app.services.shipment_events import append_tracking_events
@@ -400,7 +400,9 @@ class ShiprocketService:
         missing: list[str] = []
         if customer_cancellation_requires_action(order, shipment):
             missing.append("customer requested cancellation")
-        if has_existing_shipment_evidence(order, operations, shipment):
+        if has_uncertain_provider_booking(shipment) and not (shipment or {}).get("awb"):
+            missing.append("previous booking outcome is uncertain; reconcile before retrying")
+        elif has_existing_shipment_evidence(order, operations, shipment):
             missing.append("an active shipment or fulfilment already exists for this order")
         delivery_postcode = self.delivery_postcode(order, operations)
         if not delivery_postcode:
@@ -801,6 +803,7 @@ class ShiprocketService:
                 awb = self._nested_value(assignment, "awb_code", "awb")
                 persisted = upsert_shipment(
                     db, order_id, awb=str(awb) if awb else None,
+                    courier_id=str(courier_id), courier_name=str(self._nested_value(assignment, "courier_name", "courier") or courier_name or "") or None,
                     booking_status="booked" if awb else "pending_awb",
                     booked_at=datetime.now(timezone.utc) if awb else None,
                     latest_status="booked" if awb else "AWB pending",
@@ -844,6 +847,7 @@ class ShiprocketService:
             assigned_awb = self._nested_value(assignment, "awb_code", "awb")
             persisted = upsert_shipment(
                 db, order_id, awb=str(assigned_awb) if assigned_awb else None,
+                courier_id=str(courier_id), courier_name=str(self._nested_value(assignment, "courier_name", "courier") or courier_name or "") or None,
                 booking_status="booked" if assigned_awb else "pending_awb",
                 booked_at=datetime.now(timezone.utc) if assigned_awb else None,
                 latest_status="booked" if assigned_awb else "AWB pending",

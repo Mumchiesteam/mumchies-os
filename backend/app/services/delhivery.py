@@ -386,6 +386,7 @@ class DelhiveryService:
         except httpx.HTTPError as error:
             upsert_shipment(
                 db, order_id, provider="delhivery", provider_order_id=order_number,
+                shipment_id=None,
                 courier_name=courier_name, courier_id=courier_id,
                 booking_status="manifest_unknown", latest_status="Provider response uncertain",
                 last_synced_at=datetime.now(timezone.utc),

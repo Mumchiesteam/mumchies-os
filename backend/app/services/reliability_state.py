@@ -118,7 +118,8 @@ def recover_interrupted_address_syncs(db: Session) -> list[tuple[str, int, dict]
             )))]
 
 
-def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str) -> BookingReservation:
+def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str, *,
+                    verified_placeholder_key: str | None = None) -> BookingReservation:
     now = _now()
     reservation = BookingReservation(order_id=order_id, idempotency_key=uuid4().hex, provider=provider,
         context_hash=context_hash, state="reserved", attempts=0, created_at=now, updated_at=now)
@@ -133,9 +134,17 @@ def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str
         # bounded lease: provider_request_started_at is the durable fence which
         # distinguishes it from a possibly accepted request.  This conditional
         # update is also the cross-worker arbitration point.
+        # A prior succeeded reservation may be reopened only for the exact legacy
+        # Shiprocket placeholder freshly verified by the caller. The key comparison
+        # prevents two concurrent requests from both reopening the same reservation.
+        recovery_condition = and_(
+            BookingReservation.state == "succeeded",
+            BookingReservation.provider == "shiprocket",
+            BookingReservation.idempotency_key == verified_placeholder_key,
+        ) if verified_placeholder_key else False
         refreshed = db.execute(update(BookingReservation).where(
             BookingReservation.order_id == order_id,
-            or_(
+            recovery_condition if verified_placeholder_key else or_(
                 BookingReservation.state == "failed",
                 and_(
                     BookingReservation.state == "reserved",

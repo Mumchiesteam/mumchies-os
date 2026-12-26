@@ -10,7 +10,7 @@ from app.repositories.shiprocket import get_shipment, snapshot, upsert_shipment
 from app.services.courier_platform.base import CourierAdapter, ProviderConfigurationError, ProviderError
 from app.services.courier_platform.models import BookingConfidence, BookingResult, NormalizedShipmentStatus, ReconciliationStatus
 from app.services.order_operations import OrderOperationsStore
-from app.services.shipment_status import has_persisted_provider_booking_evidence, has_uncertain_provider_booking
+from app.services.shipment_status import has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder
 from app.services.shipment_events import append_tracking_events, extract_tracking_events
 
 
@@ -57,8 +57,10 @@ class CourierPlatformService:
             OrderOperationsStore.record_timeline_event(order_id, "courier_booking_reconciled", operator=operator, details={"provider": adapter.provider, "provider_order_id": upstream.provider_order_id, "awb": upstream.awb})
             return {"shipment": snapshot(persisted), "existing": True, "reconciled": True}
 
+        placeholder_fields = {"shipment_id": None} if existing and is_unassigned_shiprocket_placeholder(snapshot(existing)) else {}
         upsert_shipment(
             db, order_id, provider=adapter.provider,
+            **placeholder_fields,
             # Shadowfax client_order_id is our merchant reference, not provider evidence.
             provider_order_id=None if adapter.provider == "shadowfax" else merchant_order_id,
             booking_status="booking_initiated", booking_confidence=None,
