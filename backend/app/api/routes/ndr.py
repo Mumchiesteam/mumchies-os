@@ -162,9 +162,15 @@ def list_cases(search: str = "", courier: str = "", failure_reason: str = "", ag
     awbs = {str(row.awb or "").strip() for row in rows if row.awb}
     shipments = db.scalars(select(ShiprocketShipment).where(ShiprocketShipment.awb.in_(awbs))).all() if awbs else []
     shipments_by_awb = {(str(shipment.provider or "").casefold(), str(shipment.awb or "")): shipment for shipment in shipments}
+    recovery_events = db.scalars(select(NDREvent).where(NDREvent.case_id.in_([row.id for row in rows]), NDREvent.event_type.like('auto_ndr_%')).order_by(NDREvent.created_at.desc())).all() if rows else []
+    recovery_by_case = {}
+    for event in recovery_events:
+        recovery_by_case.setdefault(event.case_id, event)
     items = []
     for row in rows:
         item = serialize_case(row)
+        if row.current_status == 'courier_pending' and row.id in recovery_by_case:
+            item['recommended_action'] = recovery_by_case[row.id].description
         order = cached.get(str(row.order_number or row.order_id or "").lstrip("#"))
         if order and order.products:
             item["products"] = order.products

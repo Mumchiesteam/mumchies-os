@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     shipment_tracking_poll_batch_size: int = 50
     shipment_tracking_poll_spacing_seconds: float = 1.0
     shadowfax_tracking_poll_enabled: bool = True
+    ndr_auto_recovery_enabled: bool = True
     ndr_tracking_poller_enabled: bool = True
     ndr_tracking_poll_interval_seconds: int = 1800
     ndr_tracking_poll_batch_size: int = 40

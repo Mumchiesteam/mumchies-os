@@ -143,6 +143,12 @@ async def poll_case(db: Session, case: NDRCase, *, now: datetime | None = None) 
         case.tracking_consecutive_failures = 0
         case.tracking_next_attempt_at = None if classification in TERMINAL_CLASSIFICATIONS else attempted + timedelta(seconds=_next_interval(case))
         db.commit()
+        try:
+            from app.services.ndr_recovery import recover_case
+            await recover_case(db, case, result, now=attempted)
+        except Exception:
+            db.rollback()
+            LOGGER.exception("NDR recovery failed for case=%s", case.id)
         return classification
     except Exception as error:
         db.rollback()
