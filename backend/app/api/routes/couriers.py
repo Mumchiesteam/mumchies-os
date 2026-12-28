@@ -28,7 +28,7 @@ from app.services.courier_platform import ProviderError, courier_registry
 from app.services.courier_platform.adapters import ShadowfaxAdapter
 from app.services.courier_platform.shadowfax_http import reset_shadowfax_outbound_observer, set_shadowfax_outbound_observer
 from app.services.courier_platform.service import CourierPlatformService
-from app.services.shipment_status import has_existing_shipment_evidence, has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder
+from app.services.shipment_status import has_existing_shipment_evidence, has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder, SHADOWFAX_RETRY_GUARD_ERROR, shadowfax_rejected_pin as _shadowfax_rejected_pin
 from app.services.shiprocket import (
     BookingEligibilityResult,
     CourierQuote,
@@ -855,22 +855,6 @@ async def booking_eligibility(order_id: str, db: Session = Depends(get_db)) -> d
     }
 
 
-def _shadowfax_rejected_pin(shipment):
-    """Only an explicit rejection without shipment evidence may release a new attempt."""
-    import re
-    if not shipment or shipment.get("provider") != "shadowfax" or shipment.get("booking_status") != "booking_failed":
-        return None
-    if has_persisted_provider_booking_evidence(shipment) or any(
-        shipment.get(key) for key in ("provider_order_id", "booked_at", "shopify_fulfillment_id")
-    ):
-        return None
-    match = re.fullmatch(
-        r"Invalid Delivery Pincode\.\s*Pincode\s+([0-9]{6})\s+is not (?:serviceble|serviceable)\.?",
-        str(shipment.get("reconciliation_error") or "").strip(), re.I,
-    )
-    return match.group(1) if match else None
-
-
 @router.post("/orders/{order_id}/couriers/check")
 async def shiprocket_serviceability(order_id: str, payload: CourierCheckPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, object]:
     provider_warnings: list[str] = []
@@ -1692,6 +1676,13 @@ async def shiprocket_book_shipment(
         provider = str(selected.get("provider") or "shiprocket").lower()
         if payload.provider and payload.provider.lower() != provider:
             raise HTTPException(status_code=400, detail="Requested provider does not match the stored courier selection.")
+        # Reject another Shadowfax attempt before acquiring a reservation or recording
+        # a provider submission. The prior explicit refusal is not an uncertain booking.
+        rejected_shadowfax_pin = _shadowfax_rejected_pin(shipment)
+        if provider == "shadowfax" and rejected_shadowfax_pin:
+            raise HTTPException(status_code=409, detail=(
+                f"Shadowfax rejected delivery to {rejected_shadowfax_pin}. Refresh courier options and select another courier."
+            ))
         verified_placeholder_key = None
         if is_unassigned_shiprocket_placeholder(shipment):
             # Capture the reservation key before external I/O so a competing request
@@ -1726,7 +1717,7 @@ async def shiprocket_book_shipment(
                 current = shipment_snapshot(get_shipment(db, order_id))
                 pin = _shadowfax_rejected_pin(current)
                 if (pin and error.provider == "shadowfax" and not error.uncertain
-                        and str(error) == current.get("reconciliation_error")):
+                        and str(error) in {current.get("reconciliation_error"), SHADOWFAX_RETRY_GUARD_ERROR}):
                     booking_finished(db, order_id, state="failed", error=str(error))
                     raise HTTPException(status_code=409, detail=(
                         f"Shadowfax rejected delivery to {pin}. Refresh courier options and select another courier."
@@ -1769,7 +1760,8 @@ async def shiprocket_book_shipment(
             stages["provider_post_and_canonical_persistence"] = (time.perf_counter() - stage_started) * 1000
             stage_started = time.perf_counter()
             _activate_new_label_tracking(db, order_id, result)
-            upsert_shipment(db, order_id, shopify_fulfillment_sync_status="pending", shopify_fulfillment_sync_error=None)
+            clear_rejection = {"reconciliation_status": None, "reconciliation_error": None} if rejected_shadowfax_pin else {}
+            upsert_shipment(db, order_id, shopify_fulfillment_sync_status="pending", shopify_fulfillment_sync_error=None, **clear_rejection)
             canonical = shipment_snapshot(get_shipment(db, order_id))
             stages["canonical_readback_and_label_state"] = (time.perf_counter() - stage_started) * 1000
             if background_tasks is not None:
@@ -1814,6 +1806,9 @@ async def shiprocket_book_shipment(
                             reconciliation_error="Shiprocket did not return an AWB.")
             booking_finished(db, order_id, state="uncertain", error="Shiprocket did not return an AWB.")
             raise HTTPException(status_code=409, detail="Shiprocket did not return an AWB. Refresh/reconcile the shipment before another booking attempt.")
+        if rejected_shadowfax_pin:
+            upsert_shipment(db, order_id, reconciliation_status=None, reconciliation_error=None)
+            canonical = shipment_snapshot(get_shipment(db, order_id))
         if background_tasks is not None:
             background_tasks.add_task(_run_post_booking_work, order_id, order.order_number, order.shopify_graphql_id, "shiprocket", actor)
         booking_finished(db, order_id, state="succeeded")
