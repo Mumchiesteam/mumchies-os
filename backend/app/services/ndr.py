@@ -49,6 +49,10 @@ def serialize_case(case: NDRCase, *, events: list[NDREvent] | None = None) -> di
     if not result.get("whatsapp_url"):
         result["whatsapp_url"] = whatsapp_url(case.customer_phone or "", case.customer_name or "", case.failure_reason or "", case.provider_status or "")
     if events is not None:
+        if case.current_status == "courier_pending":
+            latest_recovery = next((event for event in events if event.event_type.startswith("auto_ndr_")), None)
+            if latest_recovery:
+                result["recommended_action"] = latest_recovery.description
         result["events"]=[{"id":e.id,"event_type":e.event_type,"description":e.description,"actor_name":e.actor_name,"event_data":e.event_data,"created_at":e.created_at.isoformat() if e.created_at else None} for e in events]
     return result
 
