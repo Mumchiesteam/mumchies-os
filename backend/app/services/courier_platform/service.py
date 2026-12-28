@@ -10,7 +10,7 @@ from app.repositories.shiprocket import get_shipment, snapshot, upsert_shipment
 from app.services.courier_platform.base import CourierAdapter, ProviderConfigurationError, ProviderError
 from app.services.courier_platform.models import BookingConfidence, BookingResult, NormalizedShipmentStatus, ReconciliationStatus
 from app.services.order_operations import OrderOperationsStore
-from app.services.shipment_status import has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder
+from app.services.shipment_status import has_persisted_provider_booking_evidence, has_uncertain_provider_booking, is_unassigned_shiprocket_placeholder, SHADOWFAX_RETRY_GUARD_ERROR
 from app.services.shipment_events import append_tracking_events, extract_tracking_events
 
 
@@ -36,7 +36,7 @@ class CourierPlatformService:
             raise ProviderError("A submitted booking has an uncertain outcome. Reconcile it before retrying.", provider=adapter.provider, operation="booking", uncertain=True)
         if existing and adapter.provider == "shadowfax" and existing.booking_status in {"booking_initiated", "booking_failed"}:
             raise ProviderError(
-                "Shadowfax booking is already pending or requires explicit review before another create attempt.",
+                SHADOWFAX_RETRY_GUARD_ERROR,
                 provider=adapter.provider,
                 operation="booking",
             )

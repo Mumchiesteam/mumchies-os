@@ -288,3 +288,50 @@ async def test_placeholder_preflight_fails_closed_on_awb_or_mismatch(monkeypatch
     upstream["channel_order_id"] = "101"
     with pytest.raises(HTTPException, match="unused New shipment"):
         await _verify_unassigned_shiprocket_placeholder(order, row)
+
+
+@pytest.mark.parametrize("target", ["delhivery", "shiprocket"])
+def test_explicit_shadowfax_rejection_can_fall_back_after_legacy_retry_guard(db, target):
+    from app.services.reliability_state import BookingReserved, reserve_booking, booking_submitted, booking_finished
+    from app.services.shipment_status import SHADOWFAX_RETRY_GUARD_ERROR
+    first = reserve_booking(db, "shadowfax-fallback", "shadowfax", "first")
+    old_key = first.idempotency_key
+    booking_submitted(db, "shadowfax-fallback")
+    upsert_shipment(db, "shadowfax-fallback", provider="shadowfax",
+                    booking_status="booking_failed", reconciliation_status="failed",
+                    reconciliation_error="Invalid Delivery Pincode. Pincode 611001 is not serviceble",
+                    latest_status="Booking failed")
+    booking_finished(db, "shadowfax-fallback", state="uncertain", error=SHADOWFAX_RETRY_GUARD_ERROR)
+    # Never reissue the rejected Shadowfax booking.
+    with pytest.raises(BookingReserved):
+        reserve_booking(db, "shadowfax-fallback", "shadowfax", "same")
+    second = reserve_booking(db, "shadowfax-fallback", target, "next")
+    assert second.state == "reserved" and second.provider == target
+    assert second.idempotency_key != old_key
+    with pytest.raises(BookingReserved):
+        reserve_booking(db, "shadowfax-fallback", target, "concurrent")
+
+
+@pytest.mark.parametrize("overrides,reservation_error", [
+    ({"reconciliation_error": "Failure"}, "Failure"),
+    ({}, "Timeout"),
+    ({"awb": "REAL-AWB"}, None),
+    ({"shipment_id": "REAL-ID"}, None),
+    ({"provider_order_id": "REAL-ORDER"}, None),
+    ({"booking_confidence": "uncertain"}, None),
+    ({"shopify_fulfillment_id": "FULFILLMENT"}, None),
+    ({"reconciliation_status": "pending"}, None),
+    ({"booking_status": "booking_uncertain"}, None),
+])
+def test_shadowfax_fallback_never_releases_ambiguous_or_existing_shipment(db, overrides, reservation_error):
+    from app.services.reliability_state import BookingReserved, reserve_booking, booking_submitted, booking_finished
+    from app.services.shipment_status import SHADOWFAX_RETRY_GUARD_ERROR
+    reserve_booking(db, "shadowfax-protected", "shadowfax", "first")
+    booking_submitted(db, "shadowfax-protected")
+    row = dict(provider="shadowfax", booking_status="booking_failed", reconciliation_status="failed",
+               reconciliation_error="Invalid Delivery Pincode. Pincode 611001 is not serviceble")
+    upsert_shipment(db, "shadowfax-protected", **{**row, **overrides})
+    booking_finished(db, "shadowfax-protected", state="uncertain",
+                     error=reservation_error if reservation_error is not None else SHADOWFAX_RETRY_GUARD_ERROR)
+    with pytest.raises(BookingReserved):
+        reserve_booking(db, "shadowfax-protected", "delhivery", "next")

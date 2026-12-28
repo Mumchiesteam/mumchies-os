@@ -4,11 +4,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.shiprocket import AddressSyncOperation, BookingReservation, OrderAddressState
+from app.models.shiprocket import AddressSyncOperation, BookingReservation, OrderAddressState, ShiprocketShipment
+from app.repositories.shiprocket import snapshot
+from app.services.shipment_status import SHADOWFAX_RETRY_GUARD_ERROR, shadowfax_rejected_pin
 
 
 class StaleAddressRevision(RuntimeError): pass
@@ -118,6 +120,44 @@ def recover_interrupted_address_syncs(db: Session) -> list[tuple[str, int, dict]
             )))]
 
 
+def _rejected_shadowfax_reservation_condition(db: Session, order_id: str, provider: str, previous):
+    """Recover only a known local retry refusal after a definite serviceability rejection.
+    Never reopen a provider timeout, generic Failure, or a submitted/in-flight booking.
+    CAS on the exact reservation AND the persisted rejected shipment evidence.
+    """
+    if (provider not in {"shiprocket", "delhivery"} or previous is None
+            or previous.provider != "shadowfax" or previous.state != "uncertain"
+            or previous.error != SHADOWFAX_RETRY_GUARD_ERROR):
+        return False
+    row = db.get(ShiprocketShipment, order_id)
+    if not row or not shadowfax_rejected_pin(snapshot(row)):
+        return False
+    shipment = ShiprocketShipment
+    unused_fields = (
+        shipment.awb, shipment.shipment_id, shipment.provider_order_id,
+        shipment.shopify_tracking_number, shipment.shopify_fulfillment_id,
+        shipment.booked_at, shipment.courier_id, shipment.courier_name,
+        shipment.courier_service, shipment.tracking_url, shipment.label_url,
+        shipment.latest_tracking_at, shipment.latest_scan, shipment.manifested_at,
+        shipment.dispatch_status, shipment.delivered_at, shipment.terminal_status,
+        shipment.normalized_status, shipment.booking_confidence, shipment.shopify_fulfillment_status,
+    )
+    safe_row = select(shipment.order_id).where(
+        shipment.order_id == order_id, shipment.provider == "shadowfax",
+        shipment.booking_status == "booking_failed",
+        shipment.reconciliation_status == "failed",
+        shipment.reconciliation_error == row.reconciliation_error,
+        *(field.is_(None) for field in unused_fields),
+    ).exists()
+    return and_(
+        BookingReservation.state == "uncertain",
+        BookingReservation.provider == "shadowfax",
+        BookingReservation.idempotency_key == previous.idempotency_key,
+        BookingReservation.error == SHADOWFAX_RETRY_GUARD_ERROR,
+        safe_row,
+    )
+
+
 def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str, *,
                     verified_placeholder_key: str | None = None) -> BookingReservation:
     now = _now()
@@ -146,6 +186,7 @@ def reserve_booking(db: Session, order_id: str, provider: str, context_hash: str
             BookingReservation.order_id == order_id,
             recovery_condition if verified_placeholder_key else or_(
                 BookingReservation.state == "failed",
+                _rejected_shadowfax_reservation_condition(db, order_id, provider, existing),
                 and_(
                     BookingReservation.state == "reserved",
                     BookingReservation.provider_request_started_at.is_(None),

@@ -118,6 +118,25 @@ def has_persisted_provider_booking_evidence(shipment: dict[str, Any] | None) -> 
     )
 
 
+SHADOWFAX_RETRY_GUARD_ERROR = "Shadowfax booking is already pending or requires explicit review before another create attempt."
+
+
+def shadowfax_rejected_pin(shipment: dict[str, Any] | None) -> str | None:
+    """Only an explicit non-serviceable rejection without shipment evidence."""
+    import re
+    if not shipment or shipment.get("provider") != "shadowfax" or shipment.get("booking_status") != "booking_failed":
+        return None
+    if has_persisted_provider_booking_evidence(shipment) or any(
+        shipment.get(key) for key in ("provider_order_id", "booked_at", "shopify_fulfillment_id")
+    ):
+        return None
+    match = re.fullmatch(
+        r"Invalid Delivery Pincode\.\s*Pincode\s+([0-9]{6})\s+is not (?:serviceble|serviceable)\.?",
+        str(shipment.get("reconciliation_error") or "").strip(), re.I,
+    )
+    return match.group(1) if match else None
+
+
 def has_uncertain_provider_booking(shipment: dict[str, Any] | None) -> bool:
     """Only a submitted provider request with an unresolved outcome is uncertain."""
     return _text((shipment or {}).get("booking_status")) in _UNCERTAIN_BOOKING_STATUSES
