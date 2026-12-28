@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
-import { COD_WHATSAPP_MESSAGE, MultilineField, callResultLabel, callResults, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
+import { COD_WHATSAPP_MESSAGE, CallCustomerLink, MultilineField, callResultLabel, callResults, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
+import { customerTelUrl } from './utils/customerPhone'
 import { selectAllLabelIds, selectAllLabelState } from './utils/labelSelection'
 
 describe('Orders COD workflow', () => {
@@ -75,5 +76,24 @@ describe('Labels Select All', () => {
   it('reports checked and indeterminate state for displayed eligible labels', () => {
     expect(selectAllLabelState(all, all, new Set(['1']))).toEqual({ checked: false, indeterminate: true, eligible: 2 })
     expect(selectAllLabelState(all, all, new Set(['1', '2']))).toEqual({ checked: true, indeterminate: false, eligible: 2 })
+  })
+})
+
+
+describe('Click-to-call', () => {
+  it.each(['9876543210', '+91 98765-43210', '919876543210', '09876543210', '0091 9876543210'])('normalizes %s to a dialer link', value => {
+    expect(customerTelUrl(value)).toBe('tel:+919876543210')
+  })
+
+  it.each([null, '', '123', '9876543210 ext 3', '+1 9876543210', '98765abc43210', '+9876543210', 'javascript:9876543210'])('does not dial invalid input %s', value => {
+    expect(customerTelUrl(value)).toBeNull()
+  })
+
+  it('hands the exact displayed number to the native dialer only on click', () => {
+    const html = renderToStaticMarkup(<CallCustomerLink phone="+91 98765-43210" />)
+    expect(html).toContain('href="tel:+919876543210"')
+    expect(html).toContain('Call Customer')
+    expect(html).not.toContain('target="_blank"')
+    expect(renderToStaticMarkup(<CallCustomerLink phone="123" />)).toBe('')
   })
 })

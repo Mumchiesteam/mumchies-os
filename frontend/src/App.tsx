@@ -89,6 +89,7 @@ import { DispatchQueueModal } from './components/DispatchQueueModal'
 import { QueueDateFilterControl } from './components/QueueDateFilterControl'
 import { matchesOrderQueueFilters, type QueueDateFilter } from './utils/queueDateFilter'
 import { quoteContextKey, type QuoteAddress, type QuotePackage } from './utils/quoteContext'
+import { customerTelUrl } from './utils/customerPhone'
 
 type IconName = 'grid' | 'bag' | 'alert' | 'users' | 'chart' | 'settings' | 'search' | 'bell' | 'filter' | 'chevron' | 'more' | 'eye' | 'truck' | 'calendar' | 'close' | 'copy' | 'phone' | 'external' | 'repeat' | 'tag' | 'edit' | 'call'
 type TabKey = 'fresh' | 'previous' | 'all' | 'ready_to_ship' | 'manifested' | 'printed_today' | 'shiprocket_cleanup'
@@ -230,6 +231,12 @@ function CopyButton({ value, label, stopPropagation = false }: { value: string; 
     window.setTimeout(() => setFeedback(''), 1500)
   }
   return <span className="inline-flex items-center gap-1"><button type="button" disabled={!value} aria-label={title} title={title} onClick={copy} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-35"><Icon name="copy" size={14} /></button>{feedback && <span role="status" className="text-[10px] font-medium text-slate-500">{feedback}</span>}</span>
+}
+
+export function CallCustomerLink({ phone }: { phone: string | null | undefined }) {
+  const href = customerTelUrl(phone)
+  if (!href) return null
+  return <a href={href} aria-label="Call Customer" title="Call customer using your device's calling app (Windows Phone Link)" className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"><Icon name="phone" size={13} />Call Customer</a>
 }
 
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(value))
@@ -1711,7 +1718,7 @@ const OrderDrawer = memo(function OrderDrawer({
           <Section title="Customer">
             <div className="grid grid-cols-2 gap-2 text-sm leading-snug">
               <KeyValue label="Customer Name" value={order.customerName} />
-              <div><KeyValue label="Mobile" value={order.phone || 'No phone'} />{order.phone && <CopyButton value={order.phone} label="phone number" />}</div>
+              <div><KeyValue label="Mobile" value={order.phone || order.shippingAddress?.phone || 'No phone'} /><div className="mt-1 flex flex-wrap items-center gap-2">{(order.phone || order.shippingAddress?.phone) && <CopyButton value={order.phone || order.shippingAddress?.phone || ''} label="phone number" />}<CallCustomerLink phone={order.phone || order.shippingAddress?.phone} /></div></div>
               <KeyValue label="Email" value={order.email || 'No email'} />
               {(order.customerId || order.customerOrdersCount != null) ? <KeyValue label="Customer Type" value={repeat ? '[RPT]' : '[NEW]'} /> : <KeyValue label="Customer Type" value="—" />}
             </div>
