@@ -165,11 +165,89 @@ async def poll_case(db: Session, case: NDRCase, *, now: datetime | None = None) 
         return case.tracking_last_result
 
 
+def discover_shadowfax_ndrs(db: Session, *, now: datetime) -> int:
+    """Recover fresh direct-Shadowfax NDRs when the dashboard import is unavailable.
+
+    Only timestamped latest scans of an exact AWB are candidates. The outbound
+    recovery still performs fresh direct tracking before requesting anything.
+    """
+    from sqlalchemy import func
+    from sqlalchemy.exc import IntegrityError
+
+    ranked = select(ShipmentEvent.id, func.row_number().over(
+        partition_by=ShipmentEvent.awb,
+        order_by=(ShipmentEvent.provider_event_at.desc(), ShipmentEvent.recorded_at.desc()),
+    ).label("rank")).where(
+        ShipmentEvent.provider == "shadowfax",
+        ShipmentEvent.awb.is_not(None),
+        ShipmentEvent.provider_event_at >= now - timedelta(hours=48),
+    ).subquery()
+    rows = db.scalars(select(ShipmentEvent).join(ranked, ranked.c.id == ShipmentEvent.id).where(
+        ranked.c.rank == 1,
+        ShipmentEvent.provider_status_code.in_(("nc", "na", "cid", "on_hold")),
+    ).limit(200)).all()
+    reasons = {"nc": "Customer not contactable", "na": "Delivery not attempted",
+               "cid": "Customer asked for future delivery", "on_hold": "Delivery attempt failed"}
+    changed = 0
+    for scan in rows:
+        awb = str(scan.awb or "").strip().upper()
+        if not awb or not scan.provider_event_at:
+            continue
+        case = db.scalar(select(NDRCase).where(NDRCase.source_identity == f"awb:{awb}"))
+        if case and (case.provider != "shadowfax" or case.current_status == "resolved" or case.resolution_outcome):
+            continue
+        if case and case.last_provider_update_at and _aware(case.last_provider_update_at) >= _aware(scan.provider_event_at):
+            continue
+        events = db.scalars(select(ShipmentEvent).where(
+            ShipmentEvent.provider == "shadowfax", ShipmentEvent.awb == scan.awb,
+        )).all()
+        if any(classify_status(effective_event_status(event)) in TERMINAL_CLASSIFICATIONS | {"rto_in_progress"} for event in events):
+            continue
+        timestamps = {event.provider_event_at for event in events if event.provider_status_code in reasons and event.provider_event_at}
+        attempts = max(1, len(timestamps))
+        try:
+            with db.begin_nested():
+                if case is None:
+                    case = NDRCase(id=str(uuid4()), awb=awb, source_identity=f"awb:{awb}",
+                        provider="shadowfax", courier_name="Shadowfax Direct", order_id=scan.order_id,
+                        order_number=scan.order_number, first_ndr_at=scan.provider_event_at,
+                        current_status="new", products=[], cod_amount=0,
+                        last_synced_at=scan.recorded_at, last_provider_update_at=scan.provider_event_at)
+                    db.add(case)
+                    db.flush()
+                case.provider_status = "UNDELIVERED"
+                case.failure_reason = reasons[scan.provider_status_code]
+                case.delivery_attempts = attempts
+                case.source_lifecycle = "active"
+                case.last_provider_update_at = scan.provider_event_at
+                case.last_synced_at = scan.recorded_at
+                case.recommended_action = "Review latest delivery exception and arrange redelivery."
+                enroll_case(case, now=now)
+                case.tracking_next_attempt_at = now
+                case.tracking_expires_at = max(now, _aware(case.first_ndr_at)) + timedelta(days=settings.ndr_tracking_expiry_days)
+                db.add(NDREvent(id=str(uuid4()), case_id=case.id, event_type="direct_tracking_ndr_discovered",
+                    description="NDR discovered from Shadowfax direct shipment tracking.", actor_name="Mumchies OS",
+                    event_data={"provider": "shadowfax", "awb": awb, "scan_code": scan.provider_status_code, "attempts": attempts}))
+            changed += 1
+        except IntegrityError:
+            # Concurrent importer may already have created the exact AWB.
+            continue
+    db.commit()
+    return changed
+
+
 async def run_ndr_tracking_poll(session_factory, *, sleep: Callable[[float], Any] = asyncio.sleep) -> dict[str, int]:
     if _run_lock.locked():
         return {"attempted": 0, "skipped_overlap": 1}
     async with _run_lock:
         with session_factory() as db:
+            try:
+                discovered = discover_shadowfax_ndrs(db, now=datetime.now(timezone.utc))
+                if discovered:
+                    LOGGER.info("NDR direct Shadowfax discovery cases=%s", discovered)
+            except Exception:
+                db.rollback()
+                LOGGER.exception("NDR direct Shadowfax discovery failed")
             cases = eligible_cases(db, now=datetime.now(timezone.utc), batch_size=settings.ndr_tracking_poll_batch_size)
             counts: dict[str, int] = {"attempted": 0}
             for index, case in enumerate(cases):

@@ -97,3 +97,26 @@ def test_shiprocket_opaque_scan_fallback_preserves_event_identity(db):
     assert shipment_event_history(db, "one")[0]["normalized_status"] == "rto_in_transit"
     assert reconcile_persisted_events(db, case) == "rto_in_progress"
     assert case.resolution_outcome is None
+
+
+def test_shadowfax_live_scan_discovery(db):
+    from datetime import timedelta
+    from app.services.ndr_tracking import discover_shadowfax_ndrs
+    now = datetime.now(timezone.utc)
+    def add(awb, code, at, normalized="unknown"):
+        identity = f"{awb}-{code}"
+        db.add(ShipmentEvent(id=identity, deduplication_key=identity, order_id="order", order_number="334000",
+            provider="shadowfax", awb=awb, provider_status_code=code, normalized_status=normalized,
+            provider_event_at=at, recorded_at=now, source="test"))
+    add("SF11111", "nc", now-timedelta(minutes=10))
+    add("SF22222", "nc", now-timedelta(hours=4))
+    add("SF22222", "delivered", now-timedelta(hours=1), "delivered")
+    add("SF33333", "nc", now-timedelta(days=4))
+    db.commit()
+    assert discover_shadowfax_ndrs(db, now=now) == 1
+    discovered = db.scalar(select(NDRCase).where(NDRCase.awb=="SF11111"))
+    assert discovered.source_lifecycle == "active"
+    assert discovered.failure_reason == "Customer not contactable"
+    assert discovered.delivery_attempts == 1
+    assert discover_shadowfax_ndrs(db, now=now) == 0
+    assert len(db.scalars(select(NDRCase)).all()) == 1
