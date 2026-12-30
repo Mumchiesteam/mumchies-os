@@ -259,10 +259,80 @@ async def run_ndr_tracking_poll(session_factory, *, sleep: Callable[[float], Any
             return counts
 
 
+_last_audit = None
+
+
+def recovery_review(db, now):
+    from sqlalchemy import func
+    from app.models.courier_issue import CourierIssue
+    from app.models.shiprocket import ShiprocketShipment as Shipment
+
+    global _last_audit
+    local = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    if db.get_bind().dialect.name == "postgresql":
+        if not db.scalar(select(func.pg_try_advisory_xact_lock(72839461))):
+            return
+    rows = db.execute(select(NDRCase, NDREvent).join(
+        NDREvent, NDREvent.case_id == NDRCase.id).where(
+        NDRCase.source_lifecycle == "active",
+        NDRCase.current_status == "courier_pending",
+        NDRCase.resolution_outcome.is_(None),
+        NDRCase.provider.in_(SUPPORTED_PROVIDERS),
+        NDREvent.created_at >= now - timedelta(days=7),
+        NDREvent.event_type.in_(["auto_ndr_ticket_required", "auto_ndr_uncertain",
+                                 "auto_ndr_ticket_uncertain", "auto_ndr_rejected"])
+    ).order_by(NDREvent.created_at.desc())).all()
+    added = 0
+    seen = set()
+    for case, event in rows:
+        identity = (case.provider, case.awb)
+        if not case.awb or identity in seen or case.tracking_classification in TERMINAL_CLASSIFICATIONS | {"rto_in_progress","in_transit_reattempt"}:
+            continue
+        seen.add(identity)
+        if db.scalar(select(NDREvent.id).where(NDREvent.case_id == case.id,
+                NDREvent.event_type == "auto_ndr_ticket_accepted",
+                NDREvent.created_at >= event.created_at)):
+            continue
+        if db.scalar(select(CourierIssue.id).where(CourierIssue.awb == case.awb,
+                CourierIssue.courier == case.provider.title(), CourierIssue.issue_type == "Delivery Issue",
+                or_(CourierIssue.status == "open", CourierIssue.created_at >= event.created_at))):
+            continue
+        db.add(CourierIssue(awb=case.awb, courier=case.provider.title(), date_raised=local.date(),
+            raised_by="Mumchies OS", issue_type="Delivery Issue", status="open",
+            notes="NDR review. Check live status and existing tickets before acting. " + event.description))
+        added += 1
+    db.commit()
+    LOGGER.warning("Courier review unresolved=%s new_internal_issues=%s", len(seen), added)
+    if local.hour < 7 or _last_audit == local.date():
+        return
+    for provider in sorted(SUPPORTED_PROVIDERS):
+        weights = db.execute(select(Shipment.package_weight_kg, Shipment.package_length_cm,
+            Shipment.package_breadth_cm, Shipment.package_height_cm).where(
+            func.lower(Shipment.provider) == provider, Shipment.awb.isnot(None),
+            Shipment.created_at >= now - timedelta(days=30))).all()
+        missing = sum(any(v is None or v <= 0 for v in row) for row in weights)
+        disputes = db.scalar(select(func.count(CourierIssue.id)).where(
+            CourierIssue.courier == provider.title(), CourierIssue.status == "open",
+            CourierIssue.issue_type == "Weight Dispute"))
+        actions = db.execute(select(NDREvent.event_type, func.count(NDREvent.id)).join(
+            NDRCase, NDRCase.id == NDREvent.case_id).where(NDRCase.provider == provider,
+            NDREvent.created_at >= now - timedelta(hours=24),
+            NDREvent.event_type.startswith("auto_ndr_", autoescape=True)).group_by(NDREvent.event_type)).all()
+        LOGGER.warning("Courier audit provider=%s bookings30d=%s incomplete_packages=%s open_weight_issues=%s billed_feed=unconnected ndr24h=%s",
+                       provider, len(weights), missing, disputes, dict(actions))
+    _last_audit = local.date()
+
+
 async def ndr_tracking_poller_loop(session_factory) -> None:
     while True:
         try:
-            await run_ndr_tracking_poll(session_factory)
+            with session_factory() as db:
+                recovery_review(db, datetime.now(timezone.utc))
+        except Exception:
+            LOGGER.exception("Courier review failed")
+        try:
+            counts = await run_ndr_tracking_poll(session_factory)
+            LOGGER.warning("NDR poll completed counts=%s", counts)
         except Exception:
             LOGGER.exception("NDR tracking poller run failed")
         await asyncio.sleep(max(300, settings.ndr_tracking_poll_interval_seconds))
