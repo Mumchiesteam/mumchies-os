@@ -72,19 +72,19 @@ export default function ManualOrders({ close, changed }: { close: () => void; ch
       </div>}
       <fieldset disabled={busy||submitted} className="space-y-4 disabled:opacity-70">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {([['name','Customer name'],['email','Email'],['phone','Phone (+91 optional)'],['address1','Shipping address'],['address2','Address line 2 (optional)'],['city','City'],['pincode','PIN code']] as const).map(([key,label])=><label key={key} className="text-sm font-medium">{label}<input className={field} value={customer[key]} onChange={e=>change(key,e.target.value)} /></label>)}
-          <label className="text-sm font-medium">State<select className={field} value={customer.state} onChange={e=>change('state',e.target.value)}><option value="">Select state</option>{states.map(s=><option key={s}>{s}</option>)}</select></label>
+          {([['name','Customer name *'],['email','Email *'],['phone','Phone (+91) *'],['address1','Shipping address *'],['address2','Address line 2 (optional)'],['city','City *'],['pincode','PIN code *']] as const).map(([key,label])=><label key={key} className="text-sm font-medium">{label}<input className={field} value={customer[key]} onChange={e=>change(key,e.target.value)} /></label>)}
+          <label className="text-sm font-medium">State *<select className={field} value={customer.state} onChange={e=>change('state',e.target.value)}><option value="">Select state</option>{states.map(s=><option key={s}>{s}</option>)}</select></label>
         </div>
         <p className="text-xs text-slate-500">Billing address is the shipping address.</p>
         <section>
-          <h3 className="mb-2 font-bold">Products</h3>
+          <h3 className="mb-2 font-bold">Products *</h3>
           <div className="flex gap-2"><input className={field} placeholder="Search Shopify product title" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter') void search()}}/><button className={button} disabled={query.trim().length<2} onClick={()=>void search()}>Search</button></div>
           <div className="max-h-48 overflow-auto">{products.map(p=>{const added=lines.some(l=>l.id===p.id);return <div key={p.id} className="flex items-center gap-2 border-b border-slate-200 px-2 py-2 text-sm"><div className="min-w-0 flex-1"><span className="block font-medium" title={p.name}>{compactProductName(p.name)}</span><span className="text-xs text-slate-500">₹{p.price}</span></div><button type="button" aria-label={added ? 'Added '+p.name : 'Add '+p.name} disabled={added} className={button+' shrink-0 '+(added?'text-emerald-700':'text-orange-700')} onClick={()=>{setLines(a=>a.some(l=>l.id===p.id)?a:[...a,{...p,quantity:1}]);setQuote(null)}}>{added?'✓ Added':'+ Add'}</button></div>})}</div>
           {lines.map(l=><div key={l.id} className="flex items-center gap-2 border-b py-2 text-sm"><span className="min-w-0 flex-1" title={l.name}>{compactProductName(l.name)} · ₹{l.price}</span><input aria-label={'Quantity for '+l.name} className="w-20 rounded border p-2" type="number" min={1} max={100} value={l.quantity} onChange={e=>{setLines(a=>a.map(x=>x.id===l.id?{...x,quantity:Math.max(1,Math.min(100,Math.trunc(Number(e.target.value)||1)))}:x));setQuote(null)}}/><button className={button} onClick={()=>{setLines(a=>a.filter(x=>x.id!==l.id));setQuote(null)}}>Remove</button></div>)}
         </section>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-sm font-medium">Shipping charge (₹)<input className={field} type="number" min="0" step="0.01" value={shipping} onChange={e=>{setShipping(e.target.value);setQuote(null)}}/></label>
-          <label className="text-sm font-medium">Payment<select className={field} value={payment} onChange={e=>{setPayment(e.target.value as 'cod'|'prepaid');setQuote(null)}}><option value="cod">Full COD — manual exception</option><option value="prepaid">Prepaid — Razorpay</option></select></label>
+          <label className="text-sm font-medium">Shipping charge (₹) *<input className={field} type="number" min="0" step="0.01" value={shipping} onChange={e=>{setShipping(e.target.value);setQuote(null)}}/></label>
+          <label className="text-sm font-medium">Payment *<select className={field} value={payment} onChange={e=>{setPayment(e.target.value as 'cod'|'prepaid');setQuote(null)}}><option value="cod">Full COD — manual exception</option><option value="prepaid">Prepaid — Razorpay</option></select></label>
         </div>
         {payment==='prepaid' && <p className="text-sm text-amber-800">{gateway?'A Shopify draft is created until payment is verified.':'Razorpay live credentials are not configured. Prepaid creation is disabled.'}</p>}
         {payment==='cod' && <p className="text-xs text-slate-500">Full COD is an authorized manual exception; website partial COD rules are unchanged.</p>}
