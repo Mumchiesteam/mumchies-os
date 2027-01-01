@@ -47,6 +47,7 @@ export function DashboardPage({
       })
       .catch((reason) => {
         if (!active) return;
+        setData(null);
         setError(reason.message);
         if (String(reason.message).includes("preparing"))
           retryTimer = window.setTimeout(

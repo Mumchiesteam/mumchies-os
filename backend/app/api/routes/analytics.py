@@ -225,6 +225,6 @@ def start_analytics_refresh(key: str, start: datetime, end: datetime, preset: st
 @router.get("")
 async def analytics(preset: str = Query("last_30_days"), start: date | None = None, end: date | None = None, payment: str = "all", customer: str = "all", refresh: bool = False) -> dict:
     start_at, end_at, label = _period(preset, start, end); key = _key(preset, start_at, end_at, payment, customer); snapshot = ReportSnapshotStore.get(key)
-    if refresh or ReportSnapshotStore.is_stale(snapshot, 900): start_analytics_refresh(key, start_at, end_at, preset, label, payment, customer)
-    if not snapshot or not isinstance(snapshot.get("data"), dict): raise HTTPException(503, "Analytics is preparing this period. Try again shortly.")
+    if refresh: start_analytics_refresh(key, start_at, end_at, preset, label, payment, customer)
+    if not snapshot or not isinstance(snapshot.get("data"), dict): raise HTTPException(503, "Analytics is preparing this period. Try again shortly." if key in _analytics_tasks else (snapshot or {}).get("refresh_error") or "No saved analytics for this period. Click Refresh to generate it.")
     return {**snapshot["data"], "last_refreshed_at": snapshot.get("last_refreshed_at"), "refresh_error": snapshot.get("refresh_error"), "refreshing": key in _analytics_tasks}

@@ -10,8 +10,6 @@ import os
 import time
 
 from app.api.router import api_router
-from app.api.routes.dashboard import _dashboard_key, _dashboard_refresh_tasks, _period, _start_dashboard_refresh
-from app.api.routes.analytics import _analytics_tasks, _key as _analytics_key, start_analytics_refresh
 from app.api.routes.orders import _start_reconciliation_refresh
 from app.core.auth import read_session
 from app.core.config import settings
@@ -130,20 +128,7 @@ async def warm_management_report_snapshots() -> None:
                 asyncio.create_task(_refresh_advice(geo))
         except Exception:
             logging.getLogger(__name__).exception("Canonical order read-model warmup failed.")
-        start_at, end_at, label = _period("today", None, None)
-        key = _dashboard_key("today", start_at, end_at)
-        _start_dashboard_refresh(key, "today", start_at, end_at, label)
-        task = _dashboard_refresh_tasks.get(key)
-        if task:
-            await task
-        await asyncio.sleep(30)
-        analytics_start, analytics_end, analytics_label = _period("last_30_days", None, None)
-        analytics_key = _analytics_key("last_30_days", analytics_start, analytics_end, "all", "all")
-        start_analytics_refresh(analytics_key, analytics_start, analytics_end, "last_30_days", analytics_label)
-        analytics_task = _analytics_tasks.get(analytics_key)
-        if analytics_task:
-            await analytics_task
-        await asyncio.sleep(30)
+        # Management reports are refreshed only on explicit operator request.
         _start_reconciliation_refresh()
         app.state.background_warmup_complete.set()
 

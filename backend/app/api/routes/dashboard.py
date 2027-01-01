@@ -226,10 +226,10 @@ async def dashboard(
     start_at, end_at, label = _period(preset, start, end)
     key = _dashboard_key(preset, start_at, end_at)
     snapshot = ReportSnapshotStore.get(key)
-    if refresh or ReportSnapshotStore.is_stale(snapshot, 300):
+    if refresh:
         _start_dashboard_refresh(key, preset, start_at, end_at, label)
     if not snapshot or not isinstance(snapshot.get("data"), dict):
-        raise HTTPException(status_code=503, detail="Dashboard is preparing this period. Try again shortly.")
+        raise HTTPException(status_code=503, detail="Dashboard is preparing this period. Try again shortly." if key in _dashboard_refresh_tasks else (snapshot or {}).get("refresh_error") or "No saved dashboard for this period. Click Refresh to generate it.")
     return {
         **snapshot["data"],
         "last_refreshed_at": snapshot.get("last_refreshed_at"),

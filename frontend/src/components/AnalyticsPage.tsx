@@ -61,6 +61,7 @@ export function AnalyticsPage({ showDiagnostics = false }: { showDiagnostics?: b
       })
       .catch((reason) => {
         if (!active) return;
+        setData(null);
         setError(reason.message);
         if (String(reason.message).includes("preparing"))
           timer = window.setTimeout(() => setRetry((v) => v + 1), 3000);
@@ -120,6 +121,7 @@ export function AnalyticsPage({ showDiagnostics = false }: { showDiagnostics?: b
             onClick={() =>
               void getAnalytics(preset, start, end, payment, customer, true)
                 .then(setData)
+                .catch((reason) => setError(reason.message))
                 .finally(() => setRetry((v) => v + 1))
             }
             className="rounded-md border px-2.5 text-xs font-semibold"
