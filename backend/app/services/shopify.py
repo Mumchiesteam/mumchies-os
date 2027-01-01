@@ -832,6 +832,9 @@ class ShopifyService:
             outstanding,
             [str(value) for value in order.get("payment_gateway_names", [])],
         )
+        tags = [tag.strip() for tag in order.get("tags", "").split(",") if tag.strip()]
+        if "OS_MANUAL_PREPAID" in tags:
+            payment_type = "prepaid"
         return ShopifyOrder(
             order_id=str(order["id"]),
             shopify_graphql_id=f"gid://shopify/Order/{order['id']}",
@@ -868,6 +871,6 @@ class ShopifyService:
             shipping_amount=sum((Decimal(str(line.get("price") or 0)) for line in order.get("shipping_lines", [])), start=Decimal("0")) if order.get("shipping_lines") else None,
             payment_status=order.get("financial_status"),
             fulfillment_status=order.get("fulfillment_status"),
-            tags=[tag.strip() for tag in order.get("tags", "").split(",") if tag.strip()],
+            tags=tags,
             external_tracking=ShopifyService._external_tracking(order),
         )

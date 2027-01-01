@@ -39,3 +39,6 @@ api_router.include_router(support_router)
 
 from app.api.routes.courier_performance import router as performance_router
 api_router.include_router(performance_router)
+
+from app.api.routes.manual_orders import router as manual_orders_router
+api_router.include_router(manual_orders_router)

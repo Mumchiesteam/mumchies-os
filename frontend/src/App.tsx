@@ -1,3 +1,4 @@
+import ManualOrders from './components/ManualOrders'
 import { lazy, Suspense } from 'react'
 const CourierPerformance = lazy(() => import('./components/CourierPerformance'))
 import { CheckoutRecovery } from './components/CheckoutRecovery'
@@ -258,6 +259,7 @@ const formatOrderDateTime = (value: string) => {
 }
 function App() {
   const authUser = useAuth()
+  const [showManualOrders, setShowManualOrders] = useState(false)
   const currentPath = typeof window === 'undefined' ? '' : window.location.pathname
   const initialReportPath = currentPath.startsWith('/reports') ? currentPath : ''
   const initialNdrCase = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('ndr_case')
@@ -1150,6 +1152,8 @@ function App() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            {['owner','admin'].includes(authUser?.role || '') && <button onClick={() => setShowManualOrders(true)} className="rounded-lg bg-orange-600 px-4 py-2.5 text-sm font-bold text-white">+ Create Order</button>}
+            {showManualOrders && <ManualOrders close={() => setShowManualOrders(false)} changed={() => void loadOrders()} />}
             <button onClick={() => void exportOrders('current', orders.map(order => order.internalId)).catch(error => setNotice(error.message))} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-600">Export Current View</button>
             <button onClick={() => void exportOrders('full', []).catch(error => setNotice(error.message))} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-600">Export Full Workbook</button>
             <button onClick={() => void loadOrders()} className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 shadow-sm hover:bg-slate-50">Refresh</button>

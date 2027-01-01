@@ -398,6 +398,11 @@ class ShiprocketService:
         shipment_status = shipment.get("booking_status") if shipment else None
 
         missing: list[str] = []
+        if "OS_MANUAL_PREPAID" in (getattr(order, "tags", None) or []) and (
+            str(getattr(order, "payment_status", "") or "").casefold() != "paid"
+            or self._to_float(getattr(order, "outstanding_amount", 0)) != 0
+        ):
+            missing.append("manual prepaid order: verified full payment required")
         if customer_cancellation_requires_action(order, shipment):
             missing.append("customer requested cancellation")
         if has_uncertain_provider_booking(shipment) and not (shipment or {}).get("awb"):
