@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -185,9 +186,12 @@ async def products(request: Request, q: str = ""):
     authorize(request)
     if len(q.strip()) < 2 or len(q) > 80:
         return []
-    term = q.strip().replace("\\", "\\\\").replace('"', '\\"')
+    terms = re.findall(r"[^\W_]+", q, flags=re.UNICODE)
+    if not terms:
+        return []
+    search_query = "status:active AND " + " AND ".join(f"title:{term}*" for term in terms)
     data = await shopify("""query($q:String!){products(first:20,query:$q){nodes{
-      title variants(first:30){nodes{id title sku price inventoryQuantity}}}}}""", {"q": 'status:active AND title:"' + term + '*"'})
+      title variants(first:30){nodes{id title sku price inventoryQuantity}}}}}""", {"q": search_query})
     return [{"id": v["id"], "name": p["title"] + (" / " + v["title"] if v["title"] != "Default Title" else ""),
              "sku": v["sku"], "price": v["price"], "stock": v["inventoryQuantity"]}
             for p in data["products"]["nodes"] for v in p["variants"]["nodes"]]

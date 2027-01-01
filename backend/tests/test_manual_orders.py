@@ -32,6 +32,13 @@ class ManualOrdersTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.context = SimpleNamespace(state=SimpleNamespace())
 
+    def test_product_search_prefixes_without_quoted_wildcard(self):
+        with patch.object(m, "shopify", AsyncMock(return_value={"products":{"nodes":[]}})) as shopify:
+            assert asyncio.run(m.products(self.context, "Dry Fruit")) == []
+            assert shopify.call_args.args[1]["q"] == "status:active AND title:Dry* AND title:Fruit*"
+            assert asyncio.run(m.products(self.context, "!!!")) == []
+            assert shopify.await_count == 1
+
     def test_cod_single_completion(self):
         p=payload()
         with patch.object(m, "quote", AsyncMock(return_value=totals())), patch.object(m,"shopify",AsyncMock(side_effect=[
