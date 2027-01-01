@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
-import { COD_WHATSAPP_MESSAGE, CallCustomerLink, MultilineField, callResultLabel, callResults, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
+import { COD_WHATSAPP_MESSAGE, CallCustomerLink, ManualOrderBadge, MultilineField, callResultLabel, callResults, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
+import { compactProductName } from './components/ManualOrders'
 import { customerTelUrl } from './utils/customerPhone'
 import { selectAllLabelIds, selectAllLabelState } from './utils/labelSelection'
 
@@ -95,5 +96,18 @@ describe('Click-to-call', () => {
     expect(html).toContain('Call Customer')
     expect(html).not.toContain('target="_blank"')
     expect(renderToStaticMarkup(<CallCustomerLink phone="123" />)).toBe('')
+  })
+})
+
+
+describe('Manual orders', () => {
+  it('marks manual orders by Shopify tag regardless of payment type', () => {
+    expect(renderToStaticMarkup(<ManualOrderBadge tags={['OS_MANUAL_ORDER', 'OS_MANUAL_COD']} />)).toContain('[M]')
+    expect(renderToStaticMarkup(<ManualOrderBadge tags={['OS_MANUAL_ORDER', 'OS_MANUAL_PREPAID']} />)).toContain('[M]')
+    expect(renderToStaticMarkup(<ManualOrderBadge tags={['OS_MANUAL_COD']} />)).toBe('')
+  })
+  it('compacts merchandising titles but preserves variants', () => {
+    expect(compactProductName('Dry Fruit Laddu – Made with Premium Dry Fruits | No Refined Sugar / 350 Gms (14 Laddus)')).toBe('Dry Fruit Laddu / 350 Gms (14 Laddus)')
+    expect(compactProductName('Dry-Fruit Punch')).toBe('Dry-Fruit Punch')
   })
 })

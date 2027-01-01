@@ -3,6 +3,13 @@ import { apiBase, apiFetch, readableApiError } from '../services/orders'
 
 type Product = { id: string; name: string; sku: string | null; price: string; stock: number | null }
 type Line = Product & { quantity: number }
+
+// Keep the variant/pack information while dropping long merchandising copy.
+export function compactProductName(name: string): string {
+  const [title, ...variant] = name.split(' / ')
+  const short = title.split(/\s+(?:–|—)\s+|\s*\|\s*/)[0].trim()
+  return [short || title, ...variant].join(' / ')
+}
 type RecordRow = { reference: string; payment: string; state: string; total: string; link_url: string | null; order_name: string | null; created_at: string }
 type Quote = { total: string; tax: string }
 const field = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm'
@@ -72,8 +79,8 @@ export default function ManualOrders({ close, changed }: { close: () => void; ch
         <section>
           <h3 className="mb-2 font-bold">Products</h3>
           <div className="flex gap-2"><input className={field} placeholder="Search Shopify product title" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter') void search()}}/><button className={button} disabled={query.trim().length<2} onClick={()=>void search()}>Search</button></div>
-          <div className="max-h-40 overflow-auto">{products.map(p=><button key={p.id} disabled={lines.some(l=>l.id===p.id)} className="block w-full border-b px-2 py-2 text-left text-sm disabled:opacity-40" onClick={()=>{setLines(a=>[...a,{...p,quantity:1}]);setQuote(null)}}>{p.name} · ₹{p.price} · {p.stock ?? '—'} stock</button>)}</div>
-          {lines.map(l=><div key={l.id} className="flex items-center gap-2 border-b py-2 text-sm"><span className="flex-1">{l.name} · ₹{l.price}</span><input aria-label={'Quantity for '+l.name} className="w-20 rounded border p-2" type="number" min={1} max={100} value={l.quantity} onChange={e=>{setLines(a=>a.map(x=>x.id===l.id?{...x,quantity:Math.max(1,Math.min(100,Math.trunc(Number(e.target.value)||1)))}:x));setQuote(null)}}/><button className={button} onClick={()=>{setLines(a=>a.filter(x=>x.id!==l.id));setQuote(null)}}>Remove</button></div>)}
+          <div className="max-h-48 overflow-auto">{products.map(p=>{const added=lines.some(l=>l.id===p.id);return <div key={p.id} className="flex items-center gap-2 border-b border-slate-200 px-2 py-2 text-sm"><div className="min-w-0 flex-1"><span className="block font-medium" title={p.name}>{compactProductName(p.name)}</span><span className="text-xs text-slate-500">₹{p.price}</span></div><button type="button" aria-label={added ? 'Added '+p.name : 'Add '+p.name} disabled={added} className={button+' shrink-0 '+(added?'text-emerald-700':'text-orange-700')} onClick={()=>{setLines(a=>a.some(l=>l.id===p.id)?a:[...a,{...p,quantity:1}]);setQuote(null)}}>{added?'✓ Added':'+ Add'}</button></div>})}</div>
+          {lines.map(l=><div key={l.id} className="flex items-center gap-2 border-b py-2 text-sm"><span className="min-w-0 flex-1" title={l.name}>{compactProductName(l.name)} · ₹{l.price}</span><input aria-label={'Quantity for '+l.name} className="w-20 rounded border p-2" type="number" min={1} max={100} value={l.quantity} onChange={e=>{setLines(a=>a.map(x=>x.id===l.id?{...x,quantity:Math.max(1,Math.min(100,Math.trunc(Number(e.target.value)||1)))}:x));setQuote(null)}}/><button className={button} onClick={()=>{setLines(a=>a.filter(x=>x.id!==l.id));setQuote(null)}}>Remove</button></div>)}
         </section>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm font-medium">Shipping charge (₹)<input className={field} type="number" min="0" step="0.01" value={shipping} onChange={e=>{setShipping(e.target.value);setQuote(null)}}/></label>

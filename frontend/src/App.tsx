@@ -1346,6 +1346,12 @@ export function OrdersTable({ orders: tableOrders, repeatIds: repeats, onOpen, l
   return <div className={`overflow-x-auto transition-opacity ${tableLoading ? 'opacity-60' : ''}`}><table className="w-full min-w-[980px] text-left"><thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-400"><tr>{columns.map(column => <th key={column} className="whitespace-nowrap px-4 py-3.5">{column}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{tableOrders.map((order, index) => { const record = metadata[index]; const cleanupRecord = record?.shiprocket_order_id ? cleanup.find(value => value.shiprocket_order_id === record.shiprocket_order_id) : undefined; const cleanupResult = cleanupRecord ? results[cleanupRecord.shiprocket_order_id] || cleanupRecord.last_verification : null; return <OrderRow key={`${order.internalId}:${record?.shiprocket_order_id || ''}`} order={order} repeat={repeats.has(order.internalId)} onClick={() => onOpen(order.internalId)} drawerEnabled={record?.order !== null} reconciliationReason={showReason ? reconciliationReason(record?.reason || null) : null} shiprocketStatus={showShiprocket ? record?.shiprocket_status || '—' : null} extraActions={<>{filter === 'cleanup_pending' && cleanupRecord && onCleanup && <button onClick={event => { event.stopPropagation(); onCleanup(cleanupRecord) }} className="rounded-md border border-rose-200 px-2 py-1 text-[10px] font-semibold text-rose-700">Safe Cancel</button>}{cleanupResult && ['inconsistent', 'unverified'].includes(cleanupResult.status) && cleanupRecord && onVerify && <button onClick={event => { event.stopPropagation(); onVerify(cleanupRecord) }} className="rounded-md border border-amber-200 px-2 py-1 text-[10px] font-semibold text-amber-700">Retry verification</button>}{record?.shiprocket_order_id && <a onClick={event => event.stopPropagation()} href={`https://app.shiprocket.in/orders/processing?search=${encodeURIComponent(record.order_number)}`} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600">Shiprocket</a>}</>} /> })}</tbody></table>{tableOrders.length === 0 && <div className="py-14 text-center text-sm text-slate-400">{emptyMessage}</div>}</div>
 }
 
+export function ManualOrderBadge({ tags }: { tags: string[] }) {
+  return tags?.some(tag => tag.trim().toUpperCase() === 'OS_MANUAL_ORDER')
+    ? <span title="Manually created order" aria-label="Manually created order" className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700">[M]</span>
+    : null
+}
+
 const OrderRow = memo(function OrderRow({ order, repeat, onClick, drawerEnabled = true, reconciliationReason: reason = null, shiprocketStatus = null, extraActions = null }: { order: Order; repeat: boolean; onClick: () => void; drawerEnabled?: boolean; reconciliationReason?: string | null; shiprocketStatus?: string | null; extraActions?: ReactNode }) {
   const placed = formatOrderDateTime(order.createdAt)
   const attempt = order.callAttemptCount > 0 ? `Attempt ${order.callAttemptCount > 5 ? '5+' : order.callAttemptCount}` : null
@@ -1356,6 +1362,7 @@ const OrderRow = memo(function OrderRow({ order, repeat, onClick, drawerEnabled 
       <td className="px-4 py-3.5">
         <div className="flex items-center gap-2">
           {(order.customerId || order.customerOrdersCount != null) && <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${repeat ? 'bg-violet-50 text-violet-700' : 'bg-slate-100 text-slate-600'}`}>{repeat ? '[RPT]' : '[NEW]'}</span>}
+          <ManualOrderBadge tags={order.tags} />
           <span className="font-medium text-slate-700">{order.customerName}</span>
         </div>
       </td>
