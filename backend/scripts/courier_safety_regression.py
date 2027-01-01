@@ -18,6 +18,7 @@ TEST_FILES = (
     "tests/test_shopify_fulfillment_sync.py",
     "tests/test_shipment_events.py",
     "tests/test_manual_orders.py",
+    "tests/test_collect_payments.py",
 )
 
 

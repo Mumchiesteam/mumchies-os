@@ -42,3 +42,6 @@ api_router.include_router(performance_router)
 
 from app.api.routes.manual_orders import router as manual_orders_router
 api_router.include_router(manual_orders_router)
+
+from app.api.routes.collect_payments import router as collect_payments_router
+api_router.include_router(collect_payments_router)
