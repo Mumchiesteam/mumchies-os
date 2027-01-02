@@ -58,7 +58,7 @@ class AddressPayload(BaseModel):
     verified_by: str | None = None
     update_customer_address: bool = True
     one_time_delivery_address: bool = False
-    use_as_default_address: bool = False
+    use_as_default_address: bool = True
 
 
 class CallLogPayload(BaseModel):
@@ -998,9 +998,9 @@ async def save_and_verify_address(
     stages["operations_store_write"] = (time.perf_counter() - stage_started) * 1000
     sync_payload = AddressPayload(**{
         **payload.model_dump(),
-        "update_customer_address": True,
-        "one_time_delivery_address": False,
-        "use_as_default_address": False,
+        "update_customer_address": not bool(validation["blockers"]) and payload.update_customer_address,
+        "one_time_delivery_address": payload.one_time_delivery_address,
+        "use_as_default_address": not bool(validation["blockers"]) and payload.use_as_default_address,
     })
     background_tasks.add_task(_sync_saved_address, order_id, durable.revision, sync_payload, current_actor(request))
     verified = not bool(validation["blockers"])

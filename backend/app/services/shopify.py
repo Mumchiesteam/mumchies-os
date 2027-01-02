@@ -383,35 +383,58 @@ class ShopifyService:
         addresses = await self.get_customer_addresses(customer_id)
         matched = self.match_customer_address(original, addresses)
         desired = self._shopify_address(corrected)
-        # A previous partial sync may already have stored the corrected address.
-        exact = next((a for a in addresses if all(
-            str(a.get(k) or "").strip().casefold() == str(v or "").strip().casefold()
-            for k, v in desired.items()
-        )), None)
-        if exact and exact.get("id") and not set_as_default:
-            return {"created": False, "address_id": str(exact["id"]), "preserved_default": bool(exact.get("default"))}
-        body = {"address": desired}
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            if matched and matched.get("id") is not None:
-                address_id = str(matched["id"])
-                url = f"https://{self.store}/admin/api/{self.api_version}/customers/{customer_id}/addresses/{address_id}.json"
-                response = await client.put(url, json=body, headers=await self._admin_headers())
-                created = False
-            else:
-                url = f"https://{self.store}/admin/api/{self.api_version}/customers/{customer_id}/addresses.json"
-                response = await client.post(url, json=body, headers=await self._admin_headers())
-                created = True
-        if response.status_code >= 400:
-            raise ShopifySyncError(f"Shopify customer address update failed ({response.status_code}).")
-        result = response.json().get("customer_address") or response.json().get("address") or {}
+        # Reuse a previously saved corrected address before editing or creating another.
+        # Normalize address/phone formatting, while retaining the recipient identity.
+        def same_address(candidate: dict[str, Any]) -> bool:
+            def text(value: Any) -> str:
+                return " ".join(str(value or "").casefold().split())
+
+            return (
+                self._normalized_address(candidate) == self._normalized_address(desired)
+                and all(text(candidate.get(key)) == text(desired.get(key)) for key in ("first_name", "last_name"))
+                and (
+                    text(candidate.get("country")) == text(desired.get("country"))
+                    or (text(candidate.get("country_code")) == "in" and text(desired.get("country")) in {"india", "in"})
+                )
+            )
+
+        exact = next((a for a in addresses if a.get("id") is not None and same_address(a)), None)
+        created = False
+        if exact is not None:
+            result = exact
+        else:
+            body = {"address": desired}
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                if matched and matched.get("id") is not None:
+                    address_id = str(matched["id"])
+                    url = f"https://{self.store}/admin/api/{self.api_version}/customers/{customer_id}/addresses/{address_id}.json"
+                    response = await client.put(url, json=body, headers=await self._admin_headers())
+                else:
+                    url = f"https://{self.store}/admin/api/{self.api_version}/customers/{customer_id}/addresses.json"
+                    response = await client.post(url, json=body, headers=await self._admin_headers())
+                    created = True
+            if response.status_code >= 400:
+                raise ShopifySyncError(f"Shopify customer address update failed ({response.status_code}).")
+            result = response.json().get("customer_address") or response.json().get("address") or {}
         address_id = result.get("id") or (matched or {}).get("id")
-        if created and set_as_default and address_id is not None:
+        if address_id is None:
+            raise ShopifySyncError("Shopify did not confirm the saved customer address ID.")
+        is_default = bool(result.get("default"))
+        if set_as_default and not is_default:
             default_url = f"https://{self.store}/admin/api/{self.api_version}/customers/{customer_id}/addresses/{address_id}/default.json"
             async with httpx.AsyncClient(timeout=20.0) as client:
                 default_response = await client.put(default_url, json={}, headers=await self._admin_headers())
             if default_response.status_code >= 400:
-                raise ShopifySyncError(f"Shopify created the customer address but could not make it default ({default_response.status_code}).")
-        return {"created": created, "address_id": str(address_id) if address_id is not None else None, "preserved_default": bool((matched or {}).get("default"))}
+                raise ShopifySyncError(f"Shopify saved the customer address but could not make it default ({default_response.status_code}).")
+            default_result = default_response.json().get("customer_address") or default_response.json().get("address") or {}
+            is_default = str(default_result.get("id")) == str(address_id) and default_result.get("default") is True
+            if not is_default:
+                # A successful response without positive default evidence needs readback.
+                current = await self.get_customer_addresses(customer_id)
+                is_default = any(str(a.get("id")) == str(address_id) and a.get("default") is True for a in current)
+            if not is_default:
+                raise ShopifySyncError("Shopify saved the customer address but did not confirm it as the default.")
+        return {"created": created, "address_id": str(address_id), "preserved_default": is_default}
 
     async def get_latest_orders(self, limit: int | None = None, *, force_refresh: bool = False) -> list[ShopifyOrder]:
         """Fetch and normalize recent Shopify orders with cursor pagination. This method never writes to Shopify."""

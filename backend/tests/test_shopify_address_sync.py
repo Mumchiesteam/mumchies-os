@@ -176,3 +176,54 @@ async def test_unlinked_customer_is_not_applicable(monkeypatch, tmp_path: Path):
         db.close()
         engine.dispose()
     assert result["address_sync_results"]["shopify_customer"] == "not_applicable"
+
+
+@pytest.mark.anyio
+async def test_existing_non_default_address_is_promoted_after_update(monkeypatch):
+    calls = install(monkeypatch, [
+        Response({"addresses": [{"id": 7, "address1": "Old", "default": False}, {"id": 9, "address1": "Other", "default": True}]}),
+        Response({"customer_address": {"id": 7, "default": False}}),
+        Response({"customer_address": {"id": 7, "default": True}}),
+    ])
+    result = await ShopifyService(store="shop.test", client_id="id", client_secret="secret", api_version="2025-07").update_customer_address(
+        "5", {"customer_address_id": 7}, corrected(), set_as_default=True
+    )
+    assert result["address_id"] == "7"
+    assert result["preserved_default"] is True
+    assert [call[0] for call in calls] == ["GET", "PUT", "PUT"]
+    assert calls[2][1].endswith("/addresses/7/default.json")
+
+
+@pytest.mark.anyio
+async def test_corrected_address_reused_and_promoted_without_duplicate(monkeypatch):
+    existing = {"id": 8, "default": False, **ShopifyService._shopify_address(corrected())}
+    calls = install(monkeypatch, [
+        Response({"addresses": [{"id": 7, "address1": "Old", "default": True}, existing]}),
+        Response({"customer_address": {"id": 8, "default": True}}),
+    ])
+    result = await ShopifyService(store="shop.test", client_id="id", client_secret="secret", api_version="2025-07").update_customer_address(
+        "5", {"customer_address_id": 7}, corrected(), set_as_default=True
+    )
+    assert result["created"] is False
+    assert result["address_id"] == "8"
+    assert [call[0] for call in calls] == ["GET", "PUT"]
+    assert calls[1][1].endswith("/addresses/8/default.json")
+
+
+@pytest.mark.anyio
+async def test_default_address_requires_positive_verification(monkeypatch):
+    calls = install(monkeypatch, [
+        Response({"addresses": []}),
+        Response({"customer_address": {"id": 8, "default": False}}),
+        Response({"customer_address": {"id": 8, "default": False}}),
+        Response({"addresses": [{"id": 8, "default": False}]}),
+    ])
+    with pytest.raises(ShopifySyncError, match="did not confirm"):
+        await ShopifyService(store="shop.test", client_id="id", client_secret="secret", api_version="2025-07").update_customer_address(
+            "5", {"address1": "Old"}, corrected(), set_as_default=True
+        )
+    assert [call[0] for call in calls] == ["GET", "POST", "PUT", "GET"]
+
+
+def test_address_update_defaults_to_customer_default():
+    assert orders.AddressPayload().use_as_default_address is True
