@@ -566,6 +566,11 @@ class ShopifyService:
                 for value in connection.get("nodes") or []:
                     if not isinstance(value, dict):
                         continue
+                    # Filter before reducing to the oldest row per identity. An
+                    # older cancelled/test order must not hide a genuine purchase.
+                    tags = {str(tag).strip().casefold() for tag in value.get("tags") or []}
+                    if value.get("cancelledAt") or value.get("test") or tags.intersection({"test", "test order"}):
+                        continue
                     customer = value.get("customer") or {}
                     customer_id = str(customer.get("id") or "").rsplit("/", 1)[-1]
                     identity = customer_targets.get(customer_id)
