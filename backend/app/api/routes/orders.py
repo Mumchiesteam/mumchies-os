@@ -175,7 +175,7 @@ def _merged_operational_state(order: ShopifyOrder, operations: dict[str, object]
         "first_action_at": first_action_at,
         "previous_pending_entered_at": operations.get("previous_pending_entered_at"),
         "human_action_count": len(human_actions) or (1 if first_action_at else 0),
-        "call_attempt_count": len(call_logs),
+        "call_attempt_count": sum(not value.get("no_call_made", False) for value in call_logs),
         "engage_order_id": (operations.get("shipment") or {}).get("engage_order_id"),
         "order_confirmation": (operations.get("shipment") or {}).get("order_confirmation"),
         "order_confirmation_message": (operations.get("shipment") or {}).get("order_confirmation_message"),
@@ -1018,16 +1018,31 @@ async def save_and_verify_address(
 
 @router.post("/{order_id}/call-logs")
 async def add_call_log(order_id: str, payload: CallLogPayload, request: Request) -> dict[str, object]:
-    allowed = {"Confirmed", "No Answer", "Busy", "Switched Off", "On Hold", "Cancelled"}
+    no_call = payload.result == "Confirmed - No Call made"
+    allowed = {"Confirmed", "No Answer", "Busy", "Switched Off", "On Hold", "Cancelled", "Confirmed - No Call made"}
     if payload.result not in allowed:
         raise HTTPException(status_code=422, detail="Unsupported COD result.")
     if payload.result == "On Hold" and len(str(payload.comment or "").strip()) < 3:
         raise HTTPException(status_code=422, detail="Add a reason before placing the order On Hold.")
+    if no_call:
+        service = ShopifyService()
+        try:
+            order = await asyncio.wait_for(service.get_order(order_id), timeout=10)
+            if order is not None and order.order_id == order_id and order.payment_type == "cod":
+                # Use the same prior-order history definition as the RPT badge.
+                await asyncio.wait_for(service._enrich_repeat_customer_history([order]), timeout=10)
+        except (ShopifyConfigurationError, ShopifySyncError, httpx.HTTPError, asyncio.TimeoutError) as error:
+            raise HTTPException(status_code=503, detail="Could not verify payment type or repeat customer status. Please retry.") from error
+        if order is None or order.order_id != order_id or not (
+            order.payment_type == "partial_cod" or (order.payment_type == "cod" and order.is_repeat_customer)
+        ):
+            raise HTTPException(status_code=422, detail="Confirmation without a call is only available for Partial COD or repeat COD customers.")
     entry = {
-        "result": payload.result,
+        "result": "Confirmed" if no_call else payload.result,
         "timestamp": payload.timestamp or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "operator": current_actor(request),
-        "comment": payload.comment,
+        "comment": ("Confirmed - No Call made" + (f" — {payload.comment.strip()}" if payload.comment and payload.comment.strip() else "")) if no_call else payload.comment,
+        **({"no_call_made": True} if no_call else {}),
     }
     started = time.perf_counter()
     saved = OrderOperationsStore.append_call_log(order_id, entry)

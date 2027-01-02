@@ -301,3 +301,36 @@ async def test_full_export_fresh_tab_uses_canonical_fresh_classification(db, mon
     assert workbook["Fresh Orders"].max_row == 2
     assert workbook["Fresh Orders"]["A2"].value == "1"
     assert workbook["Summary"]["B3"].value == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_cod_and_repeat_confirmation_without_call(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    monkeypatch.setattr(order_operations, "OPS_FILE", tmp_path / "operations.json")
+    monkeypatch.setattr(orders_routes, "current_actor", lambda request: "Operator")
+    order = SimpleNamespace(order_id="1", payment_type="partial_cod", is_repeat_customer=False)
+
+    async def get_order(self, order_id):
+        return order
+
+    async def enrich_repeat(self, orders):
+        pass
+
+    monkeypatch.setattr(ShopifyService, "get_order", get_order)
+    monkeypatch.setattr(ShopifyService, "_enrich_repeat_customer_history", enrich_repeat)
+    payload = orders_routes.CallLogPayload(result="Confirmed - No Call made", comment="Advance received")
+    saved = await orders_routes.add_call_log("1", payload, None)
+    entry = saved["call_logs"][0]
+    assert entry["result"] == "Confirmed"
+    assert entry["no_call_made"] is True
+    assert entry["comment"] == "Confirmed - No Call made — Advance received"
+    order.payment_type = "cod"
+    with pytest.raises(HTTPException) as error:
+        await orders_routes.add_call_log("1", payload, None)
+    assert error.value.status_code == 422
+    assert len(OrderOperationsStore.get("1")["call_logs"]) == 1
+    order.is_repeat_customer = True
+    saved = await orders_routes.add_call_log("1", payload, None)
+    assert saved["call_logs"][0]["result"] == "Confirmed"
+    assert saved["call_logs"][0]["no_call_made"] is True

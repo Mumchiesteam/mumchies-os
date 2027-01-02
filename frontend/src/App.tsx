@@ -95,7 +95,7 @@ import { customerTelUrl } from './utils/customerPhone'
 
 type IconName = 'grid' | 'bag' | 'alert' | 'users' | 'chart' | 'settings' | 'search' | 'bell' | 'filter' | 'chevron' | 'more' | 'eye' | 'truck' | 'calendar' | 'close' | 'copy' | 'phone' | 'external' | 'repeat' | 'tag' | 'edit' | 'call'
 type TabKey = 'fresh' | 'previous' | 'all' | 'ready_to_ship' | 'manifested' | 'printed_today' | 'shiprocket_cleanup'
-export type CallResult = 'No Answer' | 'Busy' | 'Switched Off' | 'On Hold' | 'Confirmed' | 'Cancelled'
+export type CallResult = 'No Answer' | 'Busy' | 'Switched Off' | 'On Hold' | 'Confirmed' | 'Cancelled' | 'Confirmed - No Call made'
 type CourierQuote = {
   courier_id: string | null
   courier_name: string
@@ -150,6 +150,8 @@ const dispatchItems: { key: TabKey; label: string }[] = [
   { key: 'manifested', label: 'Manifested' },
 ]
 export const callResults: CallResult[] = ['Confirmed', 'No Answer', 'Busy', 'Switched Off', 'On Hold', 'Cancelled']
+export const partialCodNoCallResult: CallResult = 'Confirmed - No Call made'
+export const callResultsForPayment = (paymentType: Order['paymentType'], isRepeat = false): CallResult[] => (paymentType === 'partial_cod' || (paymentType === 'cod' && isRepeat)) ? ['Confirmed', partialCodNoCallResult, ...callResults.slice(1)] : callResults
 export const callResultLabel = (result: CallResult) => result === 'Cancelled' ? 'Cancel' : result
 export const COD_WHATSAPP_MESSAGE = `Hello! We tried calling you to confirm your Mumchies COD order but couldnt connect.\n\nPlease reply CONFIRM if you would like to confirm your order and will be available to receive and pay for the order at the time of delivery.\n\nWe will dispatch the order after receiving your confirmation.\n\n Team Mumchies`
 export function indianWhatsAppNumber(value: string | null | undefined): string | null {
@@ -674,8 +676,8 @@ function App() {
       }))
       setSelectedOrderSnapshot(previous => previous?.internalId === orderId ? updateCallRow(previous) : previous)
       setCallComment('')
-      setNotice('Call attempt saved')
-      if (submittedCallResult === 'Confirmed') {
+      setNotice(submittedCallResult === partialCodNoCallResult ? 'Order confirmed without a call' : 'Call attempt saved')
+      if (latestCallResult === 'Confirmed') {
         void getBookingEligibility(orderId, AbortSignal.timeout(12000)).then(result => {
           if (generation === drawerGenerationRef.current && selectedOrderId === orderId) setBookingEligibility(result)
         }).catch(() => undefined)
@@ -1813,7 +1815,7 @@ const OrderDrawer = memo(function OrderDrawer({
             <div className="space-y-3">
               {isPrepaid ? <div className="grid gap-2 lg:grid-cols-[2fr_auto]"><input value={callComment} onChange={e => setCallComment(e.target.value)} placeholder="Address confirmation comment (optional)" className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none" /><button disabled={addressInitializing} onClick={onSaveAddressConfirmation} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save Comment</button></div> : <div className="grid gap-2 lg:grid-cols-[1fr_2fr_auto]">
                 <select value={callResult} onChange={e => setCallResult(e.target.value as CallResult)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none">
-                  {callResults.map(result => <option key={result} value={result}>{callResultLabel(result)}</option>)}
+                  {callResultsForPayment(order.paymentType, repeat || order.isRepeatCustomer).map(result => <option key={result} value={result}>{callResultLabel(result)}</option>)}
                 </select>
                 <input value={callComment} onChange={e => setCallComment(e.target.value)} placeholder="Comment" className="rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none" />
                 <button disabled={addressInitializing} onClick={onSaveCallLog} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save</button>

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
-import { COD_WHATSAPP_MESSAGE, CallCustomerLink, ManualOrderBadge, MultilineField, callResultLabel, callResults, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
+import { COD_WHATSAPP_MESSAGE, CallCustomerLink, ManualOrderBadge, MultilineField, callResultLabel, callResults, callResultsForPayment, codWhatsAppUrl, indianWhatsAppNumber, shouldShowCodWhatsApp } from './App'
 import { compactProductName } from './components/ManualOrders'
 import { customerTelUrl } from './utils/customerPhone'
 import { selectAllLabelIds, selectAllLabelState } from './utils/labelSelection'
@@ -27,6 +27,13 @@ describe('Orders COD workflow', () => {
     expect(callResults).not.toContain('Wrong Number' as never)
     expect(callResultLabel('Cancelled')).toBe('Cancel')
     expect(callResults).toContain('Cancelled')
+  })
+
+  it('offers confirmation without a call for partial COD or repeat COD', () => {
+    expect(callResultsForPayment('partial_cod')).toContain('Confirmed - No Call made')
+    expect(callResultsForPayment('cod')).not.toContain('Confirmed - No Call made')
+    expect(callResultsForPayment('cod', true)).toContain('Confirmed - No Call made')
+    expect(callResultsForPayment('prepaid')).not.toContain('Confirmed - No Call made')
   })
 
   it('normalizes valid Indian numbers and encodes the complete WhatsApp message', () => {
