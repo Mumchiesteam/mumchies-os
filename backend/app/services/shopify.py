@@ -740,14 +740,17 @@ class ShopifyService:
                 if next_url in seen_urls:
                     raise ShopifyConfigurationError("Shopify pagination repeated a page URL.")
                 seen_urls.add(next_url)
-                response = await client.get(next_url, params=params, headers=headers)
-                response.raise_for_status()
+                response = await self._queue_get(client, next_url, params=params, headers=headers, scope="orders")
                 payload = response.json().get("orders", [])
-                partial_orders = [order for order in payload if str(order.get("financial_status") or "").casefold() == "partially_paid"]
-                if include_transactions and partial_orders:
-                    summaries = await asyncio.gather(*(self._transaction_summary(client, str(order["id"]), headers) for order in partial_orders))
-                    for order, summary in zip(partial_orders, summaries, strict=True):
-                        order["_transaction_summary"] = summary
+                # The order's authoritative outstanding amount already determines the
+                # paid and COD amounts. Fetch transactions only when that amount is
+                # absent; detailed order reads still retrieve transaction history.
+                # Avoid a burst of one transaction request per partial-COD order.
+                if include_transactions:
+                    for order in payload:
+                        if (str(order.get("financial_status") or "").casefold() == "partially_paid"
+                                and order.get("total_outstanding") in (None, "")):
+                            order["_transaction_summary"] = await self._transaction_summary(client, str(order["id"]), headers)
                 orders.extend(self._to_order(order) for order in payload)
                 if limit is not None and len(orders) >= limit:
                     return orders[:limit]
@@ -758,10 +761,30 @@ class ShopifyService:
 
         return orders
 
+    @staticmethod
+    async def _queue_get(client: httpx.AsyncClient, url: str, *, headers: dict[str, str], scope: str,
+                         params: dict[str, str] | None = None) -> httpx.Response:
+        """Retry only safe reads; log upstream status without URLs or credentials."""
+        for attempt in range(3):
+            response = await client.get(url, params=params, headers=headers)
+            try:
+                response.raise_for_status()
+                return response
+            except httpx.HTTPStatusError as error:
+                status = error.response.status_code
+                LOGGER.warning("Shopify read failed scope=%s status=%d attempt=%d", scope, status, attempt + 1)
+                if status not in {429, 500, 502, 503, 504} or attempt == 2:
+                    raise
+                try:
+                    retry_after = float(error.response.headers.get("Retry-After", "0"))
+                except (TypeError, ValueError):
+                    retry_after = 0
+                await asyncio.sleep(min(10.0, max(1.0 * (2 ** attempt), retry_after)))
+        raise AssertionError("unreachable")
+
     async def _transaction_summary(self, client: httpx.AsyncClient, order_id: str, headers: dict[str, str]) -> list[dict[str, Any]]:
         url = f"https://{self.store}/admin/api/{self.api_version}/orders/{order_id}/transactions.json"
-        response = await client.get(url, headers=headers)
-        response.raise_for_status()
+        response = await self._queue_get(client, url, headers=headers, scope="transactions")
         return [
             {
                 "id": str(item.get("id") or ""),

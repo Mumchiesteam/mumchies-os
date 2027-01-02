@@ -113,3 +113,39 @@ async def test_dashboard_reporting_query_is_bounded_and_cached(monkeypatch: pyte
     assert len(fake_client.requests) == 1
     assert fake_client.requests[0][1]["created_at_min"] == start.isoformat()
     assert fake_client.requests[0][1]["created_at_max"] == end.isoformat()
+
+
+@pytest.mark.anyio
+async def test_queue_uses_authoritative_partial_cod_balance_without_transaction_fanout(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(ShopifyService, "_get_access_token", lambda self: asyncio.sleep(0, result="token"))
+    recent = datetime.now(timezone.utc).isoformat()
+    rows = [{"id": 1, "name": "1001", "created_at": recent, "financial_status": "partially_paid",
+             "total_price": "578", "total_outstanding": "479", "line_items": []}]
+    fake = _FakeClient([_FakeResponse(rows)])
+    monkeypatch.setattr("app.services.shopify.httpx.AsyncClient", lambda timeout: fake)
+    orders = await ShopifyService(store="store.myshopify.com", api_version="2025-07")._fetch_orders_for_enrichment(include_transactions=True)
+    assert len(fake.requests) == 1
+    assert orders[0].payment_type == "partial_cod"
+    assert orders[0].paid_amount == 99
+    assert orders[0].cod_collectable_amount == 479
+
+
+@pytest.mark.anyio
+async def test_queue_retries_rate_limited_read(monkeypatch):
+    import asyncio
+    import httpx
+    request = httpx.Request("GET", "https://store.myshopify.com/admin/api/2025-07/orders.json")
+    responses = [httpx.Response(429, headers={"Retry-After": "1"}, request=request),
+                 httpx.Response(200, json={"orders": []}, request=request)]
+    fake = _FakeClient(responses)
+    delays = []
+
+    async def wait(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    response = await ShopifyService._queue_get(fake, str(request.url), headers={}, scope="orders")
+    assert response.status_code == 200
+    assert delays == [1.0]
+    assert len(fake.requests) == 2
